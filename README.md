@@ -67,6 +67,7 @@ cp .env.example .env      # then fill in the secrets
 | `SANDBOX_MODE` | no | `local` (default) or `docker` |
 | `REVIEW_API_TOKEN` | no | if set, `/api/reviews/*` require header `X-API-Key` |
 | `LINT_MAX_LINE_LENGTH` | no | default 88 (Black + Flake8) |
+| `ALLOW_UNSIGNED_WEBHOOKS` | no | **dev only**, default `false`; accept webhooks without a signature header (a wrong signature is still refused) |
 | `ALLOWED_REVIEWERS` | no | comma list; empty = anyone may decide |
 | `AGENT_BOT_LOGIN` | no | GitHub login of the token owner; its own pushes are ignored (prevents review loops) |
 
@@ -92,7 +93,7 @@ Swagger UI: http://localhost:8000/docs
 ## API
 | Method & path | Description |
 |---|---|
-| `POST /api/webhooks/github` | validates signature + event, starts a thread, returns `202 {thread_id, status}` |
+| `POST /api/webhooks/github` | validates signature + event, starts a thread, returns `202 {thread_id, status}`. Accepts full GitHub PR payloads **or** a minimal `{"repository": "https://github.com/OWNER/REPO", "branch": "my-branch"}` (the open PR for that branch is looked up via the GitHub API) |
 | `GET /api/reviews/{thread_id}` | status, lint errors, original/refactored code, diffs, history |
 | `POST /api/reviews/{thread_id}/approve` | submit decision, resume thread (`202`) |
 | `GET /health` | health + config validity |
@@ -119,7 +120,7 @@ curl -s -X POST localhost:8000/api/reviews/<thread_id>/approve -H 'content-type:
 
 ## Testing
 ```bash
-pytest                       # 74 tests, all external APIs mocked, no real commits
+pytest                       # 81 tests, all external APIs mocked, no real commits
 python scripts/e2e_local.py  # real uvicorn + local fake GitHub/OpenAI servers, runs the 3 brief test cases over HTTP
 python scripts/export_openapi.py   # regenerates openapi.json
 python scripts/send_mock_webhook.py --repo-url https://github.com/OWNER/REPO --pr 1 --branch my-branch   # Test Case 1 against a running server

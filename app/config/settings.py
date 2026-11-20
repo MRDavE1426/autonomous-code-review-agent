@@ -35,6 +35,7 @@ class Settings(BaseModel):
     github_api_url: str = "https://api.github.com"
     llm_timeout_seconds: int = Field(default=60, ge=5, le=600)
     review_api_token: str = ""
+    allow_unsigned_webhooks: bool = False
     lint_max_line_length: int = Field(default=88, ge=40, le=200)
 
     @field_validator("log_level")
@@ -94,6 +95,8 @@ def _build_settings() -> Settings:
         "github_api_url": _env("GITHUB_API_URL", "https://api.github.com"),
         "llm_timeout_seconds": _env("LLM_TIMEOUT_SECONDS", "60") or "60",
         "review_api_token": _env("REVIEW_API_TOKEN"),
+        "allow_unsigned_webhooks": _env("ALLOW_UNSIGNED_WEBHOOKS", "false").lower()
+        in ("1", "true", "yes"),
         "lint_max_line_length": _env("LINT_MAX_LINE_LENGTH", "88") or "88",
     }
     try:

@@ -156,6 +156,8 @@ def test_webhook_event_validation(client):
     bad["pull_request"].pop("html_url")
     bad.pop("number")
     bad["pull_request"].pop("number")
+    bad["pull_request"]["head"] = {}
+    bad.pop("repository")  # nothing left to identify a PR (no number, repo or branch)
     assert post_webhook(client, bad).status_code == 422
 
 

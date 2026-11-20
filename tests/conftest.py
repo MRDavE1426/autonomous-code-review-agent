@@ -11,6 +11,7 @@ from typing import Any, Dict, List, Optional
 import pytest
 
 from app.config import settings as settings_module
+from app.api import webhooks as webhooks_module
 from app.graph import nodes
 from app.graph.workflow import reset_workflow
 from app.services.github_service import (
@@ -103,6 +104,7 @@ class FakeGitHub:
         self.commits: List[Dict[str, Any]] = []
         self.fail_fetch: Optional[Exception] = None
         self.fail_commit: Optional[Exception] = None
+        self.branch_prs: Dict[str, int] = {"feature/bad-code": 7}
 
     def get_pull_request(self, owner, repo, number):
         if self.fail_fetch:
@@ -116,6 +118,11 @@ class FakeGitHub:
             "head_sha": "headsha123",
             "head_repository": f"{owner}/{repo}",
         }
+
+    def find_open_pull_request(self, owner, repo, branch, head_owner=None):
+        if self.fail_fetch:
+            raise self.fail_fetch
+        return self.branch_prs.get(branch)
 
     def get_pull_request_files(self, owner, repo, number):
         return self.files
@@ -176,6 +183,7 @@ def isolated_env(monkeypatch, tmp_path):
 def fake_github(monkeypatch) -> FakeGitHub:
     fake = FakeGitHub()
     monkeypatch.setattr(nodes, "get_github_service", lambda: fake)
+    monkeypatch.setattr(webhooks_module, "get_github_service", lambda: fake)
     return fake
 
 

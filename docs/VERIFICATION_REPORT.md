@@ -17,7 +17,7 @@ Generated from real runs on 2026-11-20 (Python 3.12.3). Nothing below is simulat
 | 10 | app/, tests/, configs layout (3.1) | Done | repo tree |
 | 11 | .env + .env.example, no secrets in code (3.2) | Done | `.env.example`; `.env` is git-ignored |
 | 12 | At least 8 git commits (3.3) | Done | 18 commits, see section 8 |
-| 13 | Test Case 1 / 2 / 3 (4) | Done (mocked externals) | section 6 |
+| 13 | Test Case 1 / 2 / 3 (4), incl. payload with only repository URL + branch name | Done (mocked externals) | section 6; \`tests/test_webhook_branch.py\` |
 | 14 | `uvicorn main:app --reload` (4) | Done | root `main.py` shim; smoke-tested with --reload |
 | 15 | OpenAPI spec file (5) | Done | `openapi.json` (regenerate: `python scripts/export_openapi.py`) |
 | 16 | README with config, keys, test commands (5) | Done | `README.md` |
@@ -39,7 +39,7 @@ Pause (`awaiting_approval: true`) -> reviewer decision -> approve resumes same t
 POST /api/webhooks/github | GET /api/reviews/{thread_id} | POST /api/reviews/{thread_id}/approve | GET /health
 
 ## 6. Test execution results
-`pytest`: **74 passed** (external APIs mocked, no real commits)
+`pytest`: **81 passed** (external APIs mocked, no real commits)
 
 | File | Result |
 |---|---|

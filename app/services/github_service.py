@@ -179,6 +179,19 @@ class GitHubService:
             "head_repository": head_repo,
         }
 
+    def find_open_pull_request(
+        self, owner: str, repo: str, branch: str, head_owner: Optional[str] = None
+    ) -> Optional[int]:
+        """Return the number of the open PR whose head is ``branch`` (None if none)."""
+        data = self._request(
+            "GET",
+            f"{self._api_url}/repos/{owner}/{repo}/pulls",
+            params={"state": "open", "head": f"{head_owner or owner}:{branch}", "per_page": 1},
+        ).json()
+        if isinstance(data, list) and data:
+            return int(data[0]["number"])
+        return None
+
     def get_pull_request_files(self, owner: str, repo: str, number: int) -> List[Dict[str, Any]]:
         raw = self._paginate(f"{self._api_url}/repos/{owner}/{repo}/pulls/{number}/files")
         return [
