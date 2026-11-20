@@ -275,6 +275,8 @@ def main() -> None:
             out = proc.communicate()[0]
         print("--- server log (tail) ---")
         print("\n".join(out.splitlines()[-12:]))
+        assert "HALTED at approval checkpoint" in out, "checkpoint status was not logged"
+        print("(server logged: HALTED at approval checkpoint)")
         assert "ghp_e2e_token" not in out and "sk-e2e-key" not in out, "secret leaked in logs"
         print("(no secrets found in server log)")
 

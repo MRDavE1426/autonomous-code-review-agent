@@ -78,6 +78,11 @@
         ],
         "summary": "Get review state",
         "operationId": "read_review_api_reviews__thread_id__get",
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
         "parameters": [
           {
             "name": "thread_id",
@@ -120,6 +125,11 @@
         ],
         "summary": "Approve or reject the proposed refactor and resume the thread",
         "operationId": "decide_review_api_reviews__thread_id__approve_post",
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
         "parameters": [
           {
             "name": "thread_id",
@@ -584,6 +594,13 @@
           "status"
         ],
         "title": "WebhookResponse"
+      }
+    },
+    "securitySchemes": {
+      "APIKeyHeader": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-API-Key"
       }
     }
   }
