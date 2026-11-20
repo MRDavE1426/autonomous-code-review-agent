@@ -39,15 +39,15 @@ Pause (`awaiting_approval: true`) -> reviewer decision -> approve resumes same t
 POST /api/webhooks/github | GET /api/reviews/{thread_id} | POST /api/reviews/{thread_id}/approve | GET /health
 
 ## 6. Test execution results
-`pytest`: **** (external APIs mocked, no real commits)
+`pytest`: **74 passed** (external APIs mocked, no real commits)
 
 | File | Result |
 |---|---|
-| `tests/test_advanced.py` |  |
-| `tests/test_api.py` |  |
-| `tests/test_github.py` |  |
-| `tests/test_graph.py` |  |
-| `tests/test_linter.py` |  |
+| `tests/test_advanced.py` | 7 passed |
+| `tests/test_api.py` | 15 passed |
+| `tests/test_github.py` | 19 passed |
+| `tests/test_graph.py` | 25 passed |
+| `tests/test_linter.py` | 8 passed |
 Live check `python scripts/e2e_local.py` (real uvicorn + local fake GitHub/OpenAI servers):
 
       [PASS] webhook accepted (202) with thread id
