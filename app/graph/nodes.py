@@ -6,7 +6,6 @@ import logging
 from typing import Any, Dict, List
 
 from app.graph.state import (
-    STATUS_APPROVED,
     STATUS_COMPLETED,
     STATUS_FAILED,
     STATUS_FETCHING,

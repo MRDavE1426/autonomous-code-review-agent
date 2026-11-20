@@ -9,7 +9,6 @@ from app.main import app
 from tests.conftest import (
     COMPREHENSION_VERSION,
     LOOP_VERSION,
-    WEBHOOK_SECRET,
     post_webhook,
     pr_payload,
 )

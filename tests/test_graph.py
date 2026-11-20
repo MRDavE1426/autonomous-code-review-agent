@@ -9,7 +9,6 @@ from app.services.github_service import GitHubAuthError, GitHubConflictError
 from app.services.llm_service import LLMError
 from app.services.refactor_service import (
     RefactorError,
-    RefactorService,
     check_proposal,
     extract_code_and_summary,
 )

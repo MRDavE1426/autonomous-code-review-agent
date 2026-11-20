@@ -14,11 +14,9 @@ from app.config import settings as settings_module
 from app.graph import nodes
 from app.graph.workflow import reset_workflow
 from app.services.github_service import (
-    GitHubConflictError,
-    GitHubError,
     reset_github_service,
 )
-from app.services.llm_service import LLMError, reset_llm_service
+from app.services.llm_service import reset_llm_service
 from app.services.refactor_service import RefactorService, reset_refactor_service
 
 WEBHOOK_SECRET = "test-webhook-secret"
