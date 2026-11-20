@@ -34,6 +34,8 @@ class Settings(BaseModel):
     agent_bot_login: str = ""
     github_api_url: str = "https://api.github.com"
     llm_timeout_seconds: int = Field(default=60, ge=5, le=600)
+    review_api_token: str = ""
+    lint_max_line_length: int = Field(default=88, ge=40, le=200)
 
     @field_validator("log_level")
     @classmethod
@@ -58,7 +60,12 @@ class Settings(BaseModel):
         return [name for name, value in required.items() if not value.strip()]
 
     def secret_values(self) -> List[str]:
-        values = [self.github_token, self.github_webhook_secret, self.openai_api_key]
+        values = [
+            self.github_token,
+            self.github_webhook_secret,
+            self.openai_api_key,
+            self.review_api_token,
+        ]
         return [v for v in values if v and len(v) >= 6]
 
 
@@ -86,6 +93,8 @@ def _build_settings() -> Settings:
         "agent_bot_login": _env("AGENT_BOT_LOGIN"),
         "github_api_url": _env("GITHUB_API_URL", "https://api.github.com"),
         "llm_timeout_seconds": _env("LLM_TIMEOUT_SECONDS", "60") or "60",
+        "review_api_token": _env("REVIEW_API_TOKEN"),
+        "lint_max_line_length": _env("LINT_MAX_LINE_LENGTH", "88") or "88",
     }
     try:
         return Settings(**raw)

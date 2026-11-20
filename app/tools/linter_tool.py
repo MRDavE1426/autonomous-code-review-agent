@@ -21,6 +21,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Dict, List, Sequence, Tuple
 
@@ -33,7 +34,27 @@ logger = logging.getLogger(__name__)
 SNIPPET_NAME = "snippet.py"
 MAX_OUTPUT_CHARS = 20_000
 MEMORY_LIMIT_BYTES = 512 * 1024 * 1024
-FLAKE8_ARGS = ("--max-line-length=88", "--extend-ignore=E203,W503")
+FLAKE8_IGNORE = "--extend-ignore=E203,W503"
+
+
+@lru_cache
+def network_isolation_available() -> bool:
+    """True if `unshare -rn` (new empty network namespace) works on this host."""
+    if shutil.which("unshare") is None or os.name != "posix":
+        return False
+    try:
+        proc = subprocess.run(
+            ["unshare", "-rn", "true"], capture_output=True, timeout=5, shell=False
+        )
+        return proc.returncode == 0
+    except (subprocess.TimeoutExpired, OSError):
+        return False
+
+
+def isolation_mode() -> str:
+    if get_settings().sandbox_mode == "docker":
+        return "docker(--network none)"
+    return "local(unshare-net+rlimits)" if network_isolation_available() else "local(rlimits-only)"
 
 
 def _limit_resources() -> None:  # pragma: no cover - runs in the child process
@@ -119,6 +140,8 @@ def _execute(module: str, args: Sequence[str], workdir: str, timeout: int):
     if use_docker:
         argv = _docker_command(workdir, argv)
         return _run(argv, workdir, timeout + 15, restricted=False)
+    if network_isolation_available():
+        argv = ["unshare", "-rn", "--", *argv]  # no network for the linter process
     return _run(argv, workdir, timeout, restricted=True)
 
 
@@ -138,6 +161,7 @@ def analyze_code(code_string: str) -> Dict[str, Any]:
         "stderr": "",
         "exit_codes": {},
         "overall_status": "error",
+        "isolation": isolation_mode(),
     }
     if not isinstance(code_string, str):
         result["lint_errors"].append("Input must be a string of Python source code")
@@ -173,10 +197,25 @@ def analyze_code(code_string: str) -> Dict[str, Any]:
 
         # 2. Black --check
         b_code, b_out, b_err = _execute(
-            "black", ["--check", "--diff", "--quiet", SNIPPET_NAME], workdir, timeout
+            "black",
+            [
+                "--check",
+                "--diff",
+                "--quiet",
+                "-l",
+                str(settings.lint_max_line_length),
+                SNIPPET_NAME,
+            ],
+            workdir,
+            timeout,
         )
         # 3. Flake8
-        f_code, f_out, f_err = _execute("flake8", [*FLAKE8_ARGS, SNIPPET_NAME], workdir, timeout)
+        f_code, f_out, f_err = _execute(
+            "flake8",
+            [f"--max-line-length={settings.lint_max_line_length}", FLAKE8_IGNORE, SNIPPET_NAME],
+            workdir,
+            timeout,
+        )
         b_out, b_err = _clean_paths(b_out, workdir), _clean_paths(b_err, workdir)
         f_out, f_err = _clean_paths(f_out, workdir), _clean_paths(f_err, workdir)
 
