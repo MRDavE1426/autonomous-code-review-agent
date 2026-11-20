@@ -5,7 +5,10 @@ from __future__ import annotations
 import logging
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, BackgroundTasks, HTTPException, status
+import hmac
+
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Security, status
+from fastapi.security import APIKeyHeader
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.services.review_service import (
@@ -17,8 +20,22 @@ from app.services.review_service import (
     submit_decision,
 )
 
+from app.config.settings import get_settings
+
 logger = logging.getLogger(__name__)
-router = APIRouter(prefix="/api/reviews", tags=["reviews"])
+_api_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
+
+
+def require_api_key(key: Optional[str] = Security(_api_key_header)) -> None:
+    """If REVIEW_API_TOKEN is configured, every review endpoint requires it."""
+    expected = get_settings().review_api_token
+    if not expected:
+        return
+    if not key or not hmac.compare_digest(key.encode(), expected.encode()):
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Missing or invalid X-API-Key")
+
+
+router = APIRouter(prefix="/api/reviews", tags=["reviews"], dependencies=[Depends(require_api_key)])
 
 
 class ApprovalRequest(BaseModel):
