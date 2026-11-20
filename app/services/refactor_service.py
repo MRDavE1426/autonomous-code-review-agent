@@ -7,7 +7,7 @@ import logging
 import re
 import sys
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, List, Optional, Set
 
 from app.config.settings import get_settings
 from app.services.llm_service import LLMError, get_llm_service
