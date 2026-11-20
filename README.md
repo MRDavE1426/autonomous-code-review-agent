@@ -1,5 +1,7 @@
 # Autonomous Code Review & Refactoring Agent (LangGraph)
 
+- **Repository**: [Insert URL]
+
 An AI agent that receives GitHub Pull Request webhooks, lints the changed Python files in a
 sandbox, asks an LLM for a refactor, **pauses for a human decision**, loops on reviewer
 feedback and only then commits the approved code to the PR branch.
@@ -15,6 +17,10 @@ machine with persistent checkpoints and an `interrupt_before` approval gate.
 - Custom `@tool` linter sandbox: AST syntax check + `black --check` + `flake8` (code is never executed)
 - LLM refactoring (LangChain `ChatOpenAI`) with validation + retries (no removed functions, no new dependencies, no placeholders)
 - Human-in-the-loop: `interrupt_before=["apply_changes_node"]`, reject-with-feedback loop, max-iteration limit
+- **True checkpoint rollback**: a rejection forks the thread from the checkpoint taken before `propose_refactor_node` (full history preserved)
+- A new push to the same PR supersedes its still-pending review thread
+- Optional `X-API-Key` protection (`REVIEW_API_TOKEN`) for `/api/reviews/*`; HMAC for the webhook
+- Sandbox: no shell, timeouts, rlimits, scrubbed env and a network-less namespace (`unshare -rn`) when the host allows it; Docker mode with `--network none`
 - Persistent state and full chronological history in SQLite (`SqliteSaver`), resumable after restart
 - Multiple files per PR handled independently; originals kept separate from proposals
 - Duplicate-decision (409), unknown thread (404), unauthorised reviewer (403) protection
@@ -59,6 +65,8 @@ cp .env.example .env      # then fill in the secrets
 | `LOG_LEVEL` | no | default `INFO` |
 | `MAX_REVIEW_ITERATIONS` / `MAX_REFACTOR_RETRIES` | no | defaults 3 / 2 |
 | `SANDBOX_MODE` | no | `local` (default) or `docker` |
+| `REVIEW_API_TOKEN` | no | if set, `/api/reviews/*` require header `X-API-Key` |
+| `LINT_MAX_LINE_LENGTH` | no | default 88 (Black + Flake8) |
 | `ALLOWED_REVIEWERS` | no | comma list; empty = anyone may decide |
 | `AGENT_BOT_LOGIN` | no | GitHub login of the token owner; its own pushes are ignored (prevents review loops) |
 
@@ -111,9 +119,10 @@ curl -s -X POST localhost:8000/api/reviews/<thread_id>/approve -H 'content-type:
 
 ## Testing
 ```bash
-pytest                       # 67 tests, all external APIs mocked, no real commits
+pytest                       # 74 tests, all external APIs mocked, no real commits
 python scripts/e2e_local.py  # real uvicorn + local fake GitHub/OpenAI servers, runs the 3 brief test cases over HTTP
 python scripts/export_openapi.py   # regenerates openapi.json
+python scripts/send_mock_webhook.py --repo-url https://github.com/OWNER/REPO --pr 1 --branch my-branch   # Test Case 1 against a running server
 ```
 Covers: syntax errors, linter failures, GitHub failures, OpenAI failures, SQLite persistence across restart,
 duplicate approval, invalid LLM output, retry limits, rollback routing and unauthorised write prevention.
@@ -133,6 +142,7 @@ and never execute the submitted code.
 - Only `.py` files are reviewed; deleted/binary files are skipped. Files over 1 MB cannot be read via the contents API.
 - One commit per file (GitHub contents API), not a single atomic commit.
 - `SANDBOX_MODE=docker` needs Docker access on the host; `local` mode has no network namespace isolation (the linters never run user code).
-- No authentication on `/api/reviews/*` besides the optional `ALLOWED_REVIEWERS` name check; put it behind a gateway in production.
+- Review endpoints use a single shared `REVIEW_API_TOKEN` plus the optional `ALLOWED_REVIEWERS` name list (reviewer name is self-declared); use a gateway/SSO for per-user identity in production.
+- A run that is already executing when a newer push arrives cannot be cancelled; only threads waiting for approval are superseded.
 - Reviewer decisions are processed in the background; poll `GET /api/reviews/{id}` for progress.
 - Not run against real GitHub/OpenAI in this repository's automated verification (see tests: mocked and local fake servers).
