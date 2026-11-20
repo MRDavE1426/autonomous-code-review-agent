@@ -90,7 +90,7 @@ async def github_webhook(
         ref = parse_github_url(pr_url)
     except InvalidPullRequestURL:
         raise HTTPException(
-            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            422,
             "Payload does not contain a valid pull request URL",
         )
     thread_id = create_review(ref.owner, ref.repo, ref.number, pr_url)

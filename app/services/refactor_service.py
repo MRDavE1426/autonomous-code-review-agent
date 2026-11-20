@@ -148,8 +148,12 @@ class RefactorService:
         last_error = "no attempt made"
         for attempt in range(1, retries + 2):
             prompt = build_prompt(
-                filename, original, lint_errors, reviewer_feedback,
-                previous_proposal, problems if attempt > 1 else None,
+                filename,
+                original,
+                lint_errors,
+                reviewer_feedback,
+                previous_proposal,
+                problems if attempt > 1 else None,
             )
             reply = self.llm.complete(SYSTEM_PROMPT, prompt)  # LLMError propagates
             try:
@@ -188,7 +192,13 @@ def reset_refactor_service() -> None:
 
 
 __all__ = [
-    "LLMError", "RefactorError", "RefactorResult", "RefactorService",
-    "check_proposal", "build_prompt", "extract_code_and_summary",
-    "get_refactor_service", "reset_refactor_service",
+    "LLMError",
+    "RefactorError",
+    "RefactorResult",
+    "RefactorService",
+    "check_proposal",
+    "build_prompt",
+    "extract_code_and_summary",
+    "get_refactor_service",
+    "reset_refactor_service",
 ]

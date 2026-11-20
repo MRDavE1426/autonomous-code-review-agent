@@ -125,9 +125,7 @@ def configure_logging() -> None:
     if not any(getattr(h, "_agent_handler", False) for h in root.handlers):
         handler = logging.StreamHandler()
         handler._agent_handler = True  # type: ignore[attr-defined]
-        handler.setFormatter(
-            logging.Formatter("%(asctime)s %(levelname)s [%(name)s] %(message)s")
-        )
+        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s [%(name)s] %(message)s"))
         handler.addFilter(SecretRedactingFilter())
         root.addHandler(handler)
     # httpx/urllib3 debug logs may include auth headers: keep them quiet.

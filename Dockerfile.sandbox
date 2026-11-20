@@ -1,0 +1,6 @@
+# Minimal image used for SANDBOX_MODE=docker: only Black + Flake8, no app code,
+# no secrets. Run with --network none by the linter tool.
+FROM python:3.12-slim
+RUN pip install --no-cache-dir black==26.10.1 flake8==7.5.0
+USER 65534:65534
+WORKDIR /work

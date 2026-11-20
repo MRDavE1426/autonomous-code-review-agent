@@ -21,12 +21,14 @@ async def lifespan(app: FastAPI):
     missing = settings.missing_required()
     if missing:
         raise ConfigurationError(
-            "Missing required environment variables: " + ", ".join(missing)
+            "Missing required environment variables: "
+            + ", ".join(missing)
             + " (copy .env.example to .env and fill them in)"
         )
     get_workflow()  # opens SQLite + creates checkpoint tables
-    logger.info("Application started (model=%s, sandbox=%s)",
-                settings.openai_model, settings.sandbox_mode)
+    logger.info(
+        "Application started (model=%s, sandbox=%s)", settings.openai_model, settings.sandbox_mode
+    )
     yield
     reset_workflow()
 
@@ -34,7 +36,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="Autonomous Code Review & Refactoring Agent",
     description="LangGraph agent that reviews GitHub pull requests, proposes "
-                "refactors, waits for human approval and commits approved changes.",
+    "refactors, waits for human approval and commits approved changes.",
     version="1.0.0",
     lifespan=lifespan,
 )

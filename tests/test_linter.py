@@ -11,8 +11,15 @@ CLEAN = "def add(a, b):\n    return a + b\n"
 def test_tool_is_a_langchain_tool_returning_structured_json():
     assert run_linter_tool.name == "run_linter_tool"
     result = json.loads(run_linter_tool.invoke({"code_string": CLEAN}))
-    for key in ("syntax_valid", "black_passed", "flake8_passed", "lint_errors",
-                "stdout", "stderr", "overall_status"):
+    for key in (
+        "syntax_valid",
+        "black_passed",
+        "flake8_passed",
+        "lint_errors",
+        "stdout",
+        "stderr",
+        "overall_status",
+    ):
         assert key in result
     assert result["overall_status"] == "passed"
     assert result["lint_errors"] == []

@@ -112,9 +112,7 @@ class GitHubService:
     # ------------------------------------------------------------------ http
     def _request(self, method: str, url: str, **kwargs: Any) -> requests.Response:
         try:
-            response = self._session.request(
-                method, url, timeout=self._timeout, **kwargs
-            )
+            response = self._session.request(method, url, timeout=self._timeout, **kwargs)
         except requests.Timeout as exc:
             raise GitHubError(f"GitHub request timed out: {method} {url}") from exc
         except requests.RequestException as exc:
@@ -133,8 +131,10 @@ class GitHubService:
             message = str(response.json().get("message", ""))
         except ValueError:
             message = response.text[:200]
-        if status == 429 or (status == 403 and remaining == "0") or (
-            status == 403 and "rate limit" in message.lower()
+        if (
+            status == 429
+            or (status == 403 and remaining == "0")
+            or (status == 403 and "rate limit" in message.lower())
         ):
             reset = response.headers.get("X-RateLimit-Reset", "unknown")
             raise GitHubRateLimitError(f"GitHub rate limit exceeded (reset={reset})")
@@ -166,9 +166,7 @@ class GitHubService:
 
     # ------------------------------------------------------------- public API
     def get_pull_request(self, owner: str, repo: str, number: int) -> Dict[str, Any]:
-        data = self._request(
-            "GET", f"{self._api_url}/repos/{owner}/{repo}/pulls/{number}"
-        ).json()
+        data = self._request("GET", f"{self._api_url}/repos/{owner}/{repo}/pulls/{number}").json()
         head, base = data.get("head") or {}, data.get("base") or {}
         head_repo = (head.get("repo") or {}).get("full_name") or f"{owner}/{repo}"
         return {

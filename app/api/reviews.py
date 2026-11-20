@@ -45,9 +45,11 @@ class ApprovalRequest(BaseModel):
         "json_schema_extra": {
             "examples": [
                 {"approved": True, "feedback": None, "reviewer": "reviewer_name"},
-                {"approved": False,
-                 "feedback": "Use list comprehensions instead of loops",
-                 "reviewer": "reviewer_name"},
+                {
+                    "approved": False,
+                    "feedback": "Use list comprehensions instead of loops",
+                    "reviewer": "reviewer_name",
+                },
             ]
         }
     }
@@ -125,6 +127,8 @@ def decide_review(
     else:
         message = "Rejected: maximum review iterations reached, review closed"
     return ApprovalResponse(
-        thread_id=thread_id, status=outcome["status"], message=message,
+        thread_id=thread_id,
+        status=outcome["status"],
+        message=message,
         iteration_count=outcome["iteration_count"],
     )

@@ -42,8 +42,14 @@ def test_pipeline_pauses_at_approval_gate(fake_github, fake_llm):
     assert review["validation_results"]["sample.py"]["valid"] is True
     assert fake_github.commits == []  # nothing written before approval
     events = [h["event"] for h in review["history"]]
-    assert events == ["review_created", "fetch_pr", "lint_code", "propose_refactor",
-                      "validate_refactor", "awaiting_approval"]
+    assert events == [
+        "review_created",
+        "fetch_pr",
+        "lint_code",
+        "propose_refactor",
+        "validate_refactor",
+        "awaiting_approval",
+    ]
 
 
 def test_rejection_rolls_back_to_refactor_node_and_pauses_again(fake_github, fake_llm):
@@ -136,8 +142,11 @@ def test_write_node_cannot_run_without_explicit_approval(fake_github, fake_llm):
 
 
 def test_apply_node_guard_direct(fake_github):
-    for state in ({"is_approved": None}, {"is_approved": False, "reviewer": "x"},
-                  {"is_approved": True}):
+    for state in (
+        {"is_approved": None},
+        {"is_approved": False, "reviewer": "x"},
+        {"is_approved": True},
+    ):
         out = apply_changes_node(state)
         assert out["review_status"] == "failed"
     assert fake_github.commits == []
@@ -169,8 +178,16 @@ def test_state_persists_in_sqlite_across_restart(fake_github, fake_llm):
 
 
 def test_multiple_files_are_handled_independently(fake_github, fake_llm):
-    fake_github.files.append({"filename": "other.py", "status": "added", "additions": 3,
-                              "deletions": 0, "patch": "x", "sha": "blob1"})
+    fake_github.files.append(
+        {
+            "filename": "other.py",
+            "status": "added",
+            "additions": 3,
+            "deletions": 0,
+            "patch": "x",
+            "sha": "blob1",
+        }
+    )
     fake_github.contents["other.py"] = BAD_CODE
     tid = start()
     review = state_of(tid)
@@ -182,10 +199,22 @@ def test_multiple_files_are_handled_independently(fake_github, fake_llm):
 
 def test_deleted_and_unsupported_files_are_skipped(fake_github, fake_llm):
     fake_github.files += [
-        {"filename": "gone.py", "status": "removed", "additions": 0, "deletions": 9,
-         "patch": None, "sha": "z"},
-        {"filename": "logo.png", "status": "added", "additions": 0, "deletions": 0,
-         "patch": None, "sha": "y"},
+        {
+            "filename": "gone.py",
+            "status": "removed",
+            "additions": 0,
+            "deletions": 9,
+            "patch": None,
+            "sha": "z",
+        },
+        {
+            "filename": "logo.png",
+            "status": "added",
+            "additions": 0,
+            "deletions": 0,
+            "patch": None,
+            "sha": "y",
+        },
     ]
     tid = start()
     review = state_of(tid)
@@ -264,10 +293,12 @@ def test_check_proposal_rules():
     assert check_proposal(original, original) == []
     assert "syntax" in check_proposal(original, "def f(:\n")[0].lower()
     assert any("removed" in p for p in check_proposal(original, "import os\n"))
-    assert any("third-party" in p for p in check_proposal(
-        original, original + "\nimport requests\n"))
-    assert any("placeholder" in p for p in check_proposal(
-        original, original + "\n# ... rest of code\n"))
+    assert any(
+        "third-party" in p for p in check_proposal(original, original + "\nimport requests\n")
+    )
+    assert any(
+        "placeholder" in p for p in check_proposal(original, original + "\n# ... rest of code\n")
+    )
 
 
 def test_extract_code_and_summary():

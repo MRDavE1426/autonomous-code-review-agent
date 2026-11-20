@@ -24,7 +24,7 @@ from app.services.refactor_service import RefactorService, reset_refactor_servic
 WEBHOOK_SECRET = "test-webhook-secret"
 BAD_CODE = (Path(__file__).parent.parent / "sample_data" / "sample_bad_code.py").read_text()
 
-LOOP_VERSION = '''import sys  # noqa: F401
+LOOP_VERSION = """import sys  # noqa: F401
 
 
 def calculate_total(items):
@@ -47,9 +47,9 @@ class Shop:
         for p in people:
             out.append(p.upper())
         return out
-'''.replace("import sys  # noqa: F401\n\n\n", "")
+""".replace("import sys  # noqa: F401\n\n\n", "")
 
-COMPREHENSION_VERSION = '''def calculate_total(items):
+COMPREHENSION_VERSION = """def calculate_total(items):
     result = [item * 2 for item in items if item > 0]
     return sum(result)
 
@@ -60,7 +60,7 @@ class Shop:
 
     def names(self, people):
         return [p.upper() for p in people]
-'''
+"""
 
 
 def fenced(code: str, summary: str) -> str:
@@ -91,8 +91,16 @@ class FakeGitHub:
     """Records every call; never touches the network."""
 
     def __init__(self) -> None:
-        self.files = [{"filename": "sample.py", "status": "modified", "additions": 5,
-                       "deletions": 1, "patch": "@@ -1 +1 @@", "sha": "blob1"}]
+        self.files = [
+            {
+                "filename": "sample.py",
+                "status": "modified",
+                "additions": 5,
+                "deletions": 1,
+                "patch": "@@ -1 +1 @@",
+                "sha": "blob1",
+            }
+        ]
         self.contents = {"sample.py": BAD_CODE}
         self.commits: List[Dict[str, Any]] = []
         self.fail_fetch: Optional[Exception] = None
@@ -101,9 +109,15 @@ class FakeGitHub:
     def get_pull_request(self, owner, repo, number):
         if self.fail_fetch:
             raise self.fail_fetch
-        return {"number": number, "title": "demo", "state": "open",
-                "base_branch": "main", "head_branch": "feature/bad-code",
-                "head_sha": "headsha123", "head_repository": f"{owner}/{repo}"}
+        return {
+            "number": number,
+            "title": "demo",
+            "state": "open",
+            "base_branch": "main",
+            "head_branch": "feature/bad-code",
+            "head_sha": "headsha123",
+            "head_repository": f"{owner}/{repo}",
+        }
 
     def get_pull_request_files(self, owner, repo, number):
         return self.files
@@ -111,16 +125,26 @@ class FakeGitHub:
     def get_file_content(self, repository, path, ref):
         return {"content": self.contents[path], "sha": "blob1"}
 
-    def commit_file_changes(self, repository, branch, path, new_content, message,
-                            expected_sha=None):
+    def commit_file_changes(
+        self, repository, branch, path, new_content, message, expected_sha=None
+    ):
         if self.fail_commit:
             raise self.fail_commit
-        record = {"repository": repository, "branch": branch, "path": path,
-                  "content": new_content, "message": message, "expected_sha": expected_sha}
+        record = {
+            "repository": repository,
+            "branch": branch,
+            "path": path,
+            "content": new_content,
+            "message": message,
+            "expected_sha": expected_sha,
+        }
         self.commits.append(record)
-        return {"commit_sha": f"commit{len(self.commits)}",
-                "commit_url": "https://github.com/x/y/commit/abc", "branch": branch,
-                "path": path}
+        return {
+            "commit_sha": f"commit{len(self.commits)}",
+            "commit_url": "https://github.com/x/y/commit/abc",
+            "branch": branch,
+            "path": path,
+        }
 
 
 @pytest.fixture(autouse=True)
@@ -184,11 +208,16 @@ def pr_payload(action: str = "opened", number: int = 7) -> Dict[str, Any]:
     }
 
 
-def post_webhook(client, payload: Dict[str, Any], event: str = "pull_request",
-                 secret: str = WEBHOOK_SECRET):
+def post_webhook(
+    client, payload: Dict[str, Any], event: str = "pull_request", secret: str = WEBHOOK_SECRET
+):
     body = json.dumps(payload).encode()
     return client.post(
-        "/api/webhooks/github", content=body,
-        headers={"X-Hub-Signature-256": sign(body, secret), "X-GitHub-Event": event,
-                 "Content-Type": "application/json"},
+        "/api/webhooks/github",
+        content=body,
+        headers={
+            "X-Hub-Signature-256": sign(body, secret),
+            "X-GitHub-Event": event,
+            "Content-Type": "application/json",
+        },
     )

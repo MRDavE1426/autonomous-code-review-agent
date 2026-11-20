@@ -68,9 +68,7 @@ def history_event(event: str, **details: Any) -> Dict[str, Any]:
     return {"timestamp": utc_now(), "event": event, **details}
 
 
-def initial_state(
-    thread_id: str, pr_url: str, max_iterations: int, **extra: Any
-) -> ReviewState:
+def initial_state(thread_id: str, pr_url: str, max_iterations: int, **extra: Any) -> ReviewState:
     state: ReviewState = {
         "thread_id": thread_id,
         "pr_url": pr_url,

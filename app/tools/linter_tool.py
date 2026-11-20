@@ -53,9 +53,7 @@ def _clean_env() -> Dict[str, str]:
     return env
 
 
-def _run(
-    argv: Sequence[str], cwd: str, timeout: int, restricted: bool
-) -> Tuple[int, str, str]:
+def _run(argv: Sequence[str], cwd: str, timeout: int, restricted: bool) -> Tuple[int, str, str]:
     """Run a command without a shell. Returns (exit_code, stdout, stderr)."""
     kwargs: Dict[str, Any] = {}
     if restricted and os.name == "posix":
@@ -81,17 +79,30 @@ def _run(
 def _docker_command(workdir: str, inner: Sequence[str]) -> List[str]:
     settings = get_settings()
     return [
-        "docker", "run", "--rm",
-        "--network", "none",
-        "--memory", "256m", "--memory-swap", "256m",
-        "--cpus", "0.5",
-        "--pids-limit", "64",
+        "docker",
+        "run",
+        "--rm",
+        "--network",
+        "none",
+        "--memory",
+        "256m",
+        "--memory-swap",
+        "256m",
+        "--cpus",
+        "0.5",
+        "--pids-limit",
+        "64",
         "--read-only",
-        "--cap-drop", "ALL",
-        "--security-opt", "no-new-privileges",
-        "--user", "65534:65534",
-        "-v", f"{workdir}:/work:ro",
-        "-w", "/work",
+        "--cap-drop",
+        "ALL",
+        "--security-opt",
+        "no-new-privileges",
+        "--user",
+        "65534:65534",
+        "-v",
+        f"{workdir}:/work:ro",
+        "-w",
+        "/work",
         settings.sandbox_image,
         *inner,
     ]
@@ -133,9 +144,7 @@ def analyze_code(code_string: str) -> Dict[str, Any]:
         result["lint_errors"].append("Input must be a string of Python source code")
         return result
     if len(code_string.encode("utf-8", errors="replace")) > settings.max_file_bytes:
-        result["lint_errors"].append(
-            f"Source exceeds the {settings.max_file_bytes} byte limit"
-        )
+        result["lint_errors"].append(f"Source exceeds the {settings.max_file_bytes} byte limit")
         result["overall_status"] = "rejected_too_large"
         return result
     if "\x00" in code_string:
@@ -168,9 +177,7 @@ def analyze_code(code_string: str) -> Dict[str, Any]:
             "black", ["--check", "--diff", "--quiet", SNIPPET_NAME], workdir, timeout
         )
         # 3. Flake8
-        f_code, f_out, f_err = _execute(
-            "flake8", [*FLAKE8_ARGS, SNIPPET_NAME], workdir, timeout
-        )
+        f_code, f_out, f_err = _execute("flake8", [*FLAKE8_ARGS, SNIPPET_NAME], workdir, timeout)
         b_out, b_err = _clean_paths(b_out, workdir), _clean_paths(b_err, workdir)
         f_out, f_err = _clean_paths(f_out, workdir), _clean_paths(f_err, workdir)
 

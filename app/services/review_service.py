@@ -47,14 +47,17 @@ def new_thread_id(owner: str, repo: str, number: int) -> str:
     return f"pr-{safe}-{number}-{uuid.uuid4().hex[:8]}"
 
 
-def create_review(
-    owner: str, repo: str, number: int, pr_url: str, **extra: Any
-) -> str:
+def create_review(owner: str, repo: str, number: int, pr_url: str, **extra: Any) -> str:
     """Persist the initial graph state for a new thread and return its id."""
     thread_id = new_thread_id(owner, repo, number)
     state = initial_state(
-        thread_id, pr_url, get_settings().max_review_iterations,
-        owner=owner, repository=repo, pr_number=number, **extra,
+        thread_id,
+        pr_url,
+        get_settings().max_review_iterations,
+        owner=owner,
+        repository=repo,
+        pr_number=number,
+        **extra,
     )
     get_workflow().update_state(_config(thread_id), state, as_node="__start__")
     logger.info("Review thread %s created for %s", thread_id, pr_url)
@@ -70,9 +73,11 @@ def run_review(thread_id: str) -> None:
         try:
             get_workflow().update_state(
                 _config(thread_id),
-                {"review_status": "failed",
-                 "error_message": "Internal workflow error (see server logs)",
-                 "history": [history_event("workflow_crashed")]},
+                {
+                    "review_status": "failed",
+                    "error_message": "Internal workflow error (see server logs)",
+                    "history": [history_event("workflow_crashed")],
+                },
             )
         except Exception:
             logger.exception("Could not record crash for thread %s", thread_id)
@@ -89,11 +94,14 @@ def _diffs(values: Dict[str, Any]) -> Dict[str, str]:
     originals = values.get("code_contents", {})
     out: Dict[str, str] = {}
     for name, proposed in values.get("refactored_code", {}).items():
-        out[name] = "".join(difflib.unified_diff(
-            originals.get(name, "").splitlines(keepends=True),
-            proposed.splitlines(keepends=True),
-            fromfile=f"a/{name}", tofile=f"b/{name}",
-        ))
+        out[name] = "".join(
+            difflib.unified_diff(
+                originals.get(name, "").splitlines(keepends=True),
+                proposed.splitlines(keepends=True),
+                fromfile=f"a/{name}",
+                tofile=f"b/{name}",
+            )
+        )
     return out
 
 
@@ -156,8 +164,14 @@ def submit_decision(
                 "reviewer": reviewer,
                 "reviewer_feedback": feedback,
                 "review_status": STATUS_APPROVED,
-                "history": [history_event("approved", reviewer=reviewer, feedback=feedback,
-                                          iteration=v.get("iteration_count", 0))],
+                "history": [
+                    history_event(
+                        "approved",
+                        reviewer=reviewer,
+                        feedback=feedback,
+                        iteration=v.get("iteration_count", 0),
+                    )
+                ],
             }
             resume = True
         else:
@@ -169,15 +183,23 @@ def submit_decision(
                 "reviewer_feedback": feedback,
                 "iteration_count": iteration,
                 "review_status": STATUS_REJECTED if exhausted else STATUS_CHANGES_REQUESTED,
-                "history": [history_event(
-                    "rejected", reviewer=reviewer, feedback=feedback, iteration=iteration,
-                    rejected_proposal=dict(v.get("refactored_code", {})),
-                )],
+                "history": [
+                    history_event(
+                        "rejected",
+                        reviewer=reviewer,
+                        feedback=feedback,
+                        iteration=iteration,
+                        rejected_proposal=dict(v.get("refactored_code", {})),
+                    )
+                ],
             }
             resume = not exhausted
         graph.update_state(_config(thread_id), update, as_node="approval_gate_node")
-        return {"status": update["review_status"], "resume": resume,
-                "iteration_count": update.get("iteration_count", v.get("iteration_count", 0))}
+        return {
+            "status": update["review_status"],
+            "resume": resume,
+            "iteration_count": update.get("iteration_count", v.get("iteration_count", 0)),
+        }
 
 
 def is_terminal(status: Optional[str]) -> bool:

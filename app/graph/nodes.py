@@ -128,8 +128,11 @@ def lint_code_node(state: ReviewState) -> Dict[str, Any]:
     return {
         "lint_errors": lint_errors,
         "review_status": STATUS_LINTING,
-        "history": [history_event("lint_code", results=statuses,
-                                  issues={k: len(v) for k, v in lint_errors.items()})],
+        "history": [
+            history_event(
+                "lint_code", results=statuses, issues={k: len(v) for k, v in lint_errors.items()}
+            )
+        ],
     }
 
 
@@ -146,8 +149,11 @@ def propose_refactor_node(state: ReviewState) -> Dict[str, Any]:
         for name, original in state.get("code_contents", {}).items():
             try:
                 result = service.refactor_file(
-                    name, original, state.get("lint_errors", {}).get(name, []),
-                    reviewer_feedback=feedback, previous_proposal=previous.get(name),
+                    name,
+                    original,
+                    state.get("lint_errors", {}).get(name, []),
+                    reviewer_feedback=feedback,
+                    previous_proposal=previous.get(name),
                 )
             except RefactorError as exc:
                 failures[name] = str(exc)
@@ -157,8 +163,9 @@ def propose_refactor_node(state: ReviewState) -> Dict[str, Any]:
     except LLMError as exc:
         return _fail(str(exc), "refactor_failed")
     if not proposals:
-        return _fail("Refactoring failed for every file: " + "; ".join(failures.values()),
-                     "refactor_failed")
+        return _fail(
+            "Refactoring failed for every file: " + "; ".join(failures.values()), "refactor_failed"
+        )
     iteration = state.get("iteration_count", 0)
     return {
         "refactored_code": proposals,
@@ -166,10 +173,16 @@ def propose_refactor_node(state: ReviewState) -> Dict[str, Any]:
         "is_approved": None,
         "review_status": STATUS_REFACTORING,
         "error_message": None,
-        "history": [history_event(
-            "propose_refactor", iteration=iteration, files=sorted(proposals),
-            failures=failures, used_feedback=feedback, proposal=dict(proposals),
-        )],
+        "history": [
+            history_event(
+                "propose_refactor",
+                iteration=iteration,
+                files=sorted(proposals),
+                failures=failures,
+                used_feedback=feedback,
+                proposal=dict(proposals),
+            )
+        ],
     }
 
 
@@ -191,8 +204,9 @@ def validate_refactor_node(state: ReviewState) -> Dict[str, Any]:
     return {
         "validation_results": results,
         "review_status": STATUS_VALIDATING,
-        "history": [history_event("validate_refactor",
-                                  valid={k: v["valid"] for k, v in results.items()})],
+        "history": [
+            history_event("validate_refactor", valid={k: v["valid"] for k, v in results.items()})
+        ],
     }
 
 
@@ -203,10 +217,13 @@ def approval_gate_node(state: ReviewState) -> Dict[str, Any]:
     return {
         "is_approved": None,
         "review_status": STATUS_PENDING_APPROVAL,
-        "history": [history_event(
-            "awaiting_approval", iteration=state.get("iteration_count", 0),
-            files=sorted(state.get("refactored_code", {})),
-        )],
+        "history": [
+            history_event(
+                "awaiting_approval",
+                iteration=state.get("iteration_count", 0),
+                files=sorted(state.get("refactored_code", {})),
+            )
+        ],
     }
 
 
@@ -230,12 +247,14 @@ def apply_changes_node(state: ReviewState) -> Dict[str, Any]:
             results.append({"filename": name, "committed": False, "reason": "unchanged"})
             continue
         if not validation.get("valid"):
-            results.append({"filename": name, "committed": False,
-                            "reason": "failed validation"})
+            results.append({"filename": name, "committed": False, "reason": "failed validation"})
             continue
         try:
             commit = github.commit_file_changes(
-                state["head_repository"], branch, name, proposed,
+                state["head_repository"],
+                branch,
+                name,
+                proposed,
                 f"refactor: apply AI review for {name} (approved by {state['reviewer']})",
                 expected_sha=shas.get(name),
             )
@@ -260,6 +279,9 @@ def apply_changes_node(state: ReviewState) -> Dict[str, Any]:
         "commit_results": results,
         "review_status": status,
         "error_message": message,
-        "history": [history_event("apply_changes", branch=branch,
-                                  reviewer=state["reviewer"], results=results)],
+        "history": [
+            history_event(
+                "apply_changes", branch=branch, reviewer=state["reviewer"], results=results
+            )
+        ],
     }
