@@ -444,6 +444,15 @@
             "type": "object",
             "title": "Lint Errors"
           },
+          "lint_results": {
+            "additionalProperties": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "object",
+            "title": "Lint Results",
+            "default": {}
+          },
           "original_code": {
             "additionalProperties": {
               "type": "string"

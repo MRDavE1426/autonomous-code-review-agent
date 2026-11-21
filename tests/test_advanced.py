@@ -122,3 +122,21 @@ def test_line_length_is_configurable(monkeypatch):
         "E501" in " ".join(analyze_code(long_line)["lint_errors"])
         or not analyze_code(long_line)["black_passed"]
     )
+
+
+def test_interrupted_workflows_resume_after_restart(fake_github, fake_llm):
+    from app.graph.workflow import reset_workflow
+
+    queued = rs.create_review("acme", "demo", 7, PR_URL)  # created, never started (crash)
+    approved = rs.create_review("acme", "demo", 8, "https://github.com/acme/demo/pull/8")
+    rs.run_review(approved)
+    rs.submit_decision(approved, True, None, "alice")  # decided, but process died before commit
+    waiting = rs.create_review("acme", "demo", 9, "https://github.com/acme/demo/pull/9")
+    rs.run_review(waiting)
+    reset_workflow()  # simulate restart
+    resumed = rs.resume_interrupted_reviews()
+    assert sorted(resumed) == sorted([queued, approved])
+    assert rs.get_review(queued)["awaiting_approval"] is True
+    assert rs.get_review(approved)["review_status"] == "completed"
+    assert len(fake_github.commits) == 1
+    assert rs.get_review(waiting)["awaiting_approval"] is True  # untouched: still needs a human

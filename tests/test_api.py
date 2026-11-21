@@ -112,11 +112,9 @@ def test_unknown_thread_returns_404(client):
     assert r.status_code == 404
 
 
-def test_rejection_requires_feedback(client):
+def test_invalid_decision_payloads_are_422(client):
     tid = post_webhook(client, pr_payload()).json()["thread_id"]
     for body in (
-        {"approved": False, "reviewer": "r"},
-        {"approved": False, "feedback": "   ", "reviewer": "r"},
         {"approved": True},
         {"approved": "maybe", "reviewer": "r"},
         {"approved": True, "reviewer": ""},
@@ -199,3 +197,19 @@ def test_secrets_never_appear_in_logs(client, caplog):
     )
     SecretRedactingFilter().filter(record)
     assert "ghp_unit_test_token" not in record.getMessage()
+
+
+def test_rejection_without_feedback_is_accepted_with_default_feedback(client, fake_llm):
+    tid = post_webhook(client, pr_payload()).json()["thread_id"]
+    r = client.post(f"/api/reviews/{tid}/approve", json={"approved": False, "reviewer": "r"})
+    assert r.status_code == 202
+    review = client.get(f"/api/reviews/{tid}").json()
+    assert "rejected the proposal without comments" in review["reviewer_feedback"]
+    assert review["awaiting_approval"] is True and review["iteration_count"] == 1
+
+
+def test_linter_stdout_and_stderr_are_stored_in_graph_state(client):
+    tid = post_webhook(client, pr_payload()).json()["thread_id"]
+    result = client.get(f"/api/reviews/{tid}").json()["lint_results"]["sample.py"]
+    assert result["overall_status"] == "failed" and "[flake8]" in result["stdout"]
+    assert "stderr" in result and result["isolation"]

@@ -100,8 +100,9 @@ Swagger UI: http://localhost:8000/docs
 
 Approve: `{"approved": true, "feedback": null, "reviewer": "reviewer_name"}`
 Reject: `{"approved": false, "feedback": "Use list comprehensions instead of loops", "reviewer": "reviewer_name"}`
-(feedback is mandatory on rejection). Errors: 401 bad signature, 400 wrong event, 403 reviewer not allowed,
+(feedback is optional as in the brief; a rejection without it gets a default "produce a different, improved refactor" instruction). Errors: 401 bad signature, 400 wrong event, 403 reviewer not allowed,
 404 unknown thread, 409 not awaiting a decision (duplicate), 422 invalid payload.
+On startup the server resumes workflows that a crash/restart interrupted (threads waiting for a human are left alone).
 
 ## Approval workflow
 1. Webhook -> thread created, graph runs fetch -> lint -> refactor -> validate -> approval gate and **pauses** (`awaiting_approval: true`).
@@ -120,7 +121,7 @@ curl -s -X POST localhost:8000/api/reviews/<thread_id>/approve -H 'content-type:
 
 ## Testing
 ```bash
-pytest                       # 81 tests, all external APIs mocked, no real commits
+pytest                       # 84 tests, all external APIs mocked, no real commits
 python scripts/e2e_local.py  # real uvicorn + local fake GitHub/OpenAI servers, runs the 3 brief test cases over HTTP
 python scripts/export_openapi.py   # regenerates openapi.json
 python scripts/send_mock_webhook.py --repo-url https://github.com/OWNER/REPO --pr 1 --branch my-branch   # Test Case 1 against a running server

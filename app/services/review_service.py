@@ -206,6 +206,7 @@ def get_review(thread_id: str) -> Dict[str, Any]:
         "reviewer_feedback": v.get("reviewer_feedback"),
         "changed_files": [f["filename"] for f in v.get("changed_files", [])],
         "lint_errors": v.get("lint_errors", {}),
+        "lint_results": v.get("lint_results", {}),
         "original_code": v.get("code_contents", {}),
         "refactored_code": v.get("refactored_code", {}),
         "review_summary": v.get("review_summary", {}),
@@ -317,6 +318,38 @@ def _rollback_and_fork(
     logger.info(
         "Thread %s rolled back to checkpoint %s", thread_id, event["rolled_back_to_checkpoint"]
     )
+
+
+def resume_interrupted_reviews(run: bool = True) -> List[str]:
+    """Resume threads cut off by a restart/crash (graph mid-run, or approved but not applied).
+
+    Threads waiting for a human decision are left alone. Assumes a single server process.
+    """
+    resumable: List[str] = []
+    conn = _index_conn()
+    try:
+        thread_ids = [r[0] for r in conn.execute("SELECT thread_id FROM review_threads")]
+    finally:
+        conn.close()
+    graph = get_workflow()
+    for thread_id in thread_ids:
+        try:
+            snap = graph.get_state(_config(thread_id))
+        except Exception:
+            logger.exception("Could not read thread %s while recovering", thread_id)
+            continue
+        status = snap.values.get("review_status") if snap.values else None
+        nxt = tuple(snap.next)
+        if not nxt or status in TERMINAL_STATUSES:
+            continue
+        if nxt == (APPLY,) and status != STATUS_APPROVED:
+            continue  # waiting for a human
+        resumable.append(thread_id)
+    for thread_id in resumable:
+        logger.info("Resuming interrupted review thread %s", thread_id)
+        if run:
+            run_review(thread_id)
+    return resumable
 
 
 def is_terminal(status: Optional[str]) -> bool:

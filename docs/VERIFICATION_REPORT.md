@@ -16,6 +16,8 @@ Generated from real runs on 2026-11-20 (Python 3.12.3). Nothing below is simulat
 | 9 | pytest: rollback assertions + lint tool isolation on bad code (2.5) | Done | `tests/test_graph.py`, `tests/test_linter.py`, `tests/test_advanced.py` |
 | 10 | app/, tests/, configs layout (3.1) | Done | repo tree |
 | 11 | .env + .env.example, no secrets in code (3.2) | Done | `.env.example`; `.env` is git-ignored |
+| 2b | Linter stdout/errors returned into graph state (2.3) | Done | `lint_results` + `lint_errors` in state; `test_linter_stdout_and_stderr_are_stored_in_graph_state` |
+| 3b | Resume interrupted workflows after restart | Done | `resume_interrupted_reviews` (runs at startup); `test_interrupted_workflows_resume_after_restart` |
 | 12 | At least 8 git commits (3.3) | Done | 18 commits, see section 8 |
 | 13 | Test Case 1 / 2 / 3 (4), incl. payload with only repository URL + branch name | Done (mocked externals) | section 6; `tests/test_webhook_branch.py` |
 | 14 | `uvicorn main:app --reload` (4) | Done | root `main.py` shim; smoke-tested with --reload |
@@ -33,21 +35,22 @@ Generated from real runs on 2026-11-20 (Python 3.12.3). Nothing below is simulat
 approve -> `apply_changes_node -> END`; reject -> fork from checkpoint before `propose_refactor_node` (loop, max `MAX_REVIEW_ITERATIONS`); failure / empty PR -> `END`.
 
 ## 4. Human approval workflow
-Pause (`awaiting_approval: true`) -> reviewer decision -> approve resumes same thread and commits to head branch; reject stores feedback, keeps rejected proposal in history, increments iteration, rolls back + regenerates, pauses again. Duplicate decision 409, unknown thread 404, reviewer not allowed 403, bad/missing key 401, rejection without feedback 422. `apply_changes_node` re-checks explicit approval and refuses to write otherwise.
+Pause (`awaiting_approval: true`) -> reviewer decision -> approve resumes same thread and commits to head branch; reject stores feedback, keeps rejected proposal in history, increments iteration, rolls back + regenerates, pauses again. Duplicate decision 409, unknown thread 404, reviewer not allowed 403, bad/missing key 401, rejection without feedback is accepted (feedback is optional per the brief; a default instruction is used). `apply_changes_node` re-checks explicit approval and refuses to write otherwise.
 
 ## 5. API endpoints
 POST /api/webhooks/github | GET /api/reviews/{thread_id} | POST /api/reviews/{thread_id}/approve | GET /health
 
 ## 6. Test execution results
-`pytest`: **81 passed** (external APIs mocked, no real commits)
+`pytest`: **84 passed** (external APIs mocked, no real commits)
 
 | File | Result |
 |---|---|
-| `tests/test_advanced.py` | 7 passed |
-| `tests/test_api.py` | 15 passed |
+| `tests/test_advanced.py` | 8 passed |
+| `tests/test_api.py` | 17 passed |
 | `tests/test_github.py` | 19 passed |
 | `tests/test_graph.py` | 25 passed |
 | `tests/test_linter.py` | 8 passed |
+| `tests/test_webhook_branch.py` | 7 passed |
 Live check `python scripts/e2e_local.py` (real uvicorn + local fake GitHub/OpenAI servers):
 
       [PASS] webhook accepted (202) with thread id

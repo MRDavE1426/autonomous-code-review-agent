@@ -119,13 +119,28 @@ def _pr_fields(ref, pr) -> Dict[str, Any]:
 def lint_code_node(state: ReviewState) -> Dict[str, Any]:
     """Lint every original file inside the sandbox tool."""
     lint_errors: Dict[str, List[str]] = {}
+    lint_results: Dict[str, Dict[str, Any]] = {}
     statuses: Dict[str, str] = {}
     for name, code in state.get("code_contents", {}).items():
         result = run_lint(code)
         lint_errors[name] = result["lint_errors"]
+        lint_results[name] = {
+            key: result.get(key)
+            for key in (
+                "syntax_valid",
+                "black_passed",
+                "flake8_passed",
+                "overall_status",
+                "stdout",
+                "stderr",
+                "exit_codes",
+                "isolation",
+            )
+        }
         statuses[name] = result["overall_status"]
     return {
         "lint_errors": lint_errors,
+        "lint_results": lint_results,
         "review_status": STATUS_LINTING,
         "history": [
             history_event(

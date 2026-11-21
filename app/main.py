@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -10,6 +11,7 @@ from fastapi import FastAPI
 from app.api import reviews, webhooks
 from app.config.settings import ConfigurationError, configure_logging, get_settings
 from app.graph.workflow import get_workflow, reset_workflow
+from app.services.review_service import resume_interrupted_reviews
 
 logger = logging.getLogger(__name__)
 
@@ -26,6 +28,7 @@ async def lifespan(app: FastAPI):
             + " (copy .env.example to .env and fill them in)"
         )
     get_workflow()  # opens SQLite + creates checkpoint tables
+    threading.Thread(target=resume_interrupted_reviews, daemon=True).start()
     logger.info(
         "Application started (model=%s, sandbox=%s)", settings.openai_model, settings.sandbox_mode
     )

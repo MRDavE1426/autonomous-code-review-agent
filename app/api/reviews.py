@@ -38,6 +38,12 @@ def require_api_key(key: Optional[str] = Security(_api_key_header)) -> None:
 router = APIRouter(prefix="/api/reviews", tags=["reviews"], dependencies=[Depends(require_api_key)])
 
 
+DEFAULT_REJECTION_FEEDBACK = (
+    "The reviewer rejected the proposal without comments. Produce a different, improved "
+    "refactor that still fixes every lint issue and preserves the original behaviour."
+)
+
+
 class ApprovalRequest(BaseModel):
     approved: bool
     feedback: Optional[str] = Field(default=None, max_length=4000)
@@ -55,7 +61,7 @@ class ApprovalRequest(BaseModel):
         if self.feedback is not None:
             self.feedback = self.feedback.strip() or None
         if not self.approved and not self.feedback:
-            raise ValueError("feedback is required when approved is false")
+            self.feedback = DEFAULT_REJECTION_FEEDBACK
         return self
 
     model_config = {
@@ -97,6 +103,7 @@ class ReviewResponse(BaseModel):
     reviewer_feedback: Optional[str] = None
     changed_files: List[str]
     lint_errors: Dict[str, List[str]]
+    lint_results: Dict[str, Dict[str, Any]] = {}
     original_code: Dict[str, str]
     refactored_code: Dict[str, str]
     review_summary: Dict[str, str]

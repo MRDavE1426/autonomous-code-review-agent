@@ -12,6 +12,7 @@ class ReviewState(TypedDict, total=False):
     pr_url: str
     code_contents: Dict[str, str]  # filename -> ORIGINAL source (never overwritten)
     lint_errors: Dict[str, List[str]]  # filename -> lint messages for the original
+    lint_results: Dict[str, Dict[str, Any]]  # filename -> full tool result (stdout/stderr/...)
     refactored_code: Dict[str, str]  # filename -> latest proposed source
     is_approved: Optional[bool]  # None = undecided
     reviewer_feedback: Optional[str]
@@ -76,6 +77,7 @@ def initial_state(thread_id: str, pr_url: str, max_iterations: int, **extra: Any
         "pr_url": pr_url,
         "code_contents": {},
         "lint_errors": {},
+        "lint_results": {},
         "refactored_code": {},
         "is_approved": None,
         "reviewer_feedback": None,
