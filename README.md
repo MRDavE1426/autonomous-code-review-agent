@@ -148,3 +148,8 @@ and never execute the submitted code.
 - A run that is already executing when a newer push arrives cannot be cancelled; only threads waiting for approval are superseded.
 - Reviewer decisions are processed in the background; poll `GET /api/reviews/{id}` for progress.
 - Not run against real GitHub/OpenAI in this repository's automated verification (see tests: mocked and local fake servers).
+
+## Windows notes
+Use PowerShell: `python -m venv .venv`, `.venv\Scripts\Activate.ps1` (if blocked: `Set-ExecutionPolicy -Scope Process Bypass`),
+`pip install -r requirements.txt`, `copy .env.example .env`. Network-namespace isolation (`unshare`) is Linux-only; on Windows the
+linter uses the restricted-subprocess mode. Use Docker/WSL2 for the strongest isolation.

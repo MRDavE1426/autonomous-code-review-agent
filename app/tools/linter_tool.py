@@ -70,6 +70,20 @@ def _clean_env() -> Dict[str, str]:
     """Minimal environment: no API keys / tokens leak into linter subprocesses."""
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "LANG": "C.UTF-8"}
     env["PYTHONDONTWRITEBYTECODE"] = "1"
+    if os.name == "nt":  # Windows needs these for Python/Black/Flake8 subprocesses to start
+        for key in (
+            "SYSTEMROOT",
+            "SYSTEMDRIVE",
+            "TEMP",
+            "TMP",
+            "PATHEXT",
+            "COMSPEC",
+            "LOCALAPPDATA",
+            "APPDATA",
+            "USERPROFILE",
+        ):
+            if key in os.environ:
+                env[key] = os.environ[key]
     return env
 
 
