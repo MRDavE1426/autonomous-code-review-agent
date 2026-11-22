@@ -1,6 +1,16 @@
 # Verification Report
 
-Generated from real runs on 2026-11-20 (Python 3.12.3). Nothing below is simulated.
+Updated 2026-11-22 after the audit fixes (see `docs/AUDIT_RESPONSE.md`). Python 3.12.3. Numbers below come from real runs in this revision; the older sections 5-8 describe the pre-audit snapshot where they differ.
+
+## 0. Latest run (post-audit)
+| Check | Result |
+|---|---|
+| `python -m pytest` | **120 passed** (84 pre-audit + 36 new in `tests/test_audit_fixes.py`, `tests/test_github.py`) |
+| `python scripts/e2e_local.py` (real uvicorn, local fake GitHub/OpenAI) | all checks passed, with the literal brief bodies `{"approved": false, "feedback": ...}` / `{"approved": true}`, one atomic fast-forward commit, branch-only signed webhook, redelivery de-duplicated |
+| `black --check .` / `flake8 app tests scripts main.py` | clean |
+| `pip check` | no broken requirements |
+| `uvicorn main:app --reload` | starts; `/health` 200; unsigned webhook 401 |
+| Not verified | Docker build/run, live GitHub/OpenAI, project-specific regression CI |
 
 ## 1. Requirement checklist (PDF brief)
 | # | Requirement (PDF section) | Status | Where / evidence |
@@ -18,7 +28,7 @@ Generated from real runs on 2026-11-20 (Python 3.12.3). Nothing below is simulat
 | 11 | .env + .env.example, no secrets in code (3.2) | Done | `.env.example`; `.env` is git-ignored |
 | 2b | Linter stdout/errors returned into graph state (2.3) | Done | `lint_results` + `lint_errors` in state; `test_linter_stdout_and_stderr_are_stored_in_graph_state` |
 | 3b | Resume interrupted workflows after restart | Done | `resume_interrupted_reviews` (runs at startup); `test_interrupted_workflows_resume_after_restart` |
-| 12 | At least 8 git commits (3.3) | Done | 18 commits, see section 8 |
+| 12 | At least 8 git commits (3.3) | Done | see `git log` |
 | 13 | Test Case 1 / 2 / 3 (4), incl. payload with only repository URL + branch name | Done (mocked externals) | section 6; `tests/test_webhook_branch.py` |
 | 14 | `uvicorn main:app --reload` (4) | Done | root `main.py` shim; smoke-tested with --reload |
 | 15 | OpenAPI spec file (5) | Done | `openapi.json` (regenerate: `python scripts/export_openapi.py`) |

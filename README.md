@@ -1,6 +1,6 @@
 # Autonomous Code Review & Refactoring Agent (LangGraph)
 
-- **Repository**: [Insert URL]
+- **Repository**: [Insert URL]  <!-- TODO before submitting: paste your GitHub repository link here -->
 
 An AI agent that receives GitHub Pull Request webhooks, lints the changed Python files in a
 sandbox, asks an LLM for a refactor, **pauses for a human decision**, loops on reviewer
@@ -13,17 +13,19 @@ machine with persistent checkpoints and an `interrupt_before` approval gate.
 
 ## Features
 - GitHub webhook ingestion with HMAC (`X-Hub-Signature-256`) validation
-- GitHub REST integration: pagination, rate-limit/auth/timeout handling, head-branch commits
+- GitHub REST integration: pagination, rate-limit/auth/timeout handling, **atomic single-commit write-back** (Git Data API, fast-forward only, bound to the reviewed head commit)
 - Custom `@tool` linter sandbox: AST syntax check + `black --check` + `flake8` (code is never executed)
 - LLM refactoring (LangChain `ChatOpenAI`) with validation + retries (no removed functions, no new dependencies, no placeholders)
 - Human-in-the-loop: `interrupt_before=["apply_changes_node"]`, reject-with-feedback loop, max-iteration limit
 - **True checkpoint rollback**: a rejection forks the thread from the checkpoint taken before `propose_refactor_node` (full history preserved)
 - A new push to the same PR supersedes its still-pending review thread
-- Optional `X-API-Key` protection (`REVIEW_API_TOKEN`) for `/api/reviews/*`; HMAC for the webhook
+- Per-person API keys (`REVIEW_API_KEYS`) for `/api/reviews/*`: the approver identity comes from the key, not the request body; HMAC for the webhook
+- Write-back gate: a draft that fails lint/validation (or hits a linter error) can never be approved or written; behaviour changes are flagged `unverified`
 - Sandbox: no shell, timeouts, rlimits, scrubbed env and a network-less namespace (`unshare -rn`) when the host allows it; Docker mode with `--network none`
 - Persistent state and full chronological history in SQLite (`SqliteSaver`), resumable after restart
 - Multiple files per PR handled independently; originals kept separate from proposals
-- Duplicate-decision (409), unknown thread (404), unauthorised reviewer (403) protection
+- Duplicate-decision (409), stale-draft (409), unknown thread (404), unauthorised reviewer (403) protection
+- Durable webhook de-duplication (`X-GitHub-Delivery`) and durable supersede of older runs of the same PR
 
 ## Architecture
 ```
@@ -65,10 +67,15 @@ cp .env.example .env      # then fill in the secrets
 | `LOG_LEVEL` | no | default `INFO` |
 | `MAX_REVIEW_ITERATIONS` / `MAX_REFACTOR_RETRIES` | no | defaults 3 / 2 |
 | `SANDBOX_MODE` | no | `local` (default) or `docker` |
-| `REVIEW_API_TOKEN` | no | if set, `/api/reviews/*` require header `X-API-Key` |
+| `REVIEW_API_KEYS` | no | `alice:<key>,bob:<key>` (keys 8+ chars). Each key is one reviewer identity; `/api/reviews/*` (read **and** decide) then require `X-API-Key` |
+| `REVIEW_API_TOKEN` | no | single shared key (proves possession of the key only; actor is recorded as `shared-api-token`) |
+| `REQUIRE_AUTH` | no | `true` = refuse to start without `REVIEW_API_KEYS`/`REVIEW_API_TOKEN` (**set this in any deployment**) |
+| `REQUIRE_DRAFT_REVISION` | no | `true` = decisions must carry the `draft_revision` returned by `GET`; stale drafts get 409 |
+| `STRICT_BEHAVIOR_CHECK` | no | `true` = only formatting-only (AST-identical) changes may be written back |
+| `SANDBOX_REQUIRE_ISOLATION` | no | `true` = lint results become an infrastructure error when no network namespace is available |
 | `LINT_MAX_LINE_LENGTH` | no | default 88 (Black + Flake8) |
 | `ALLOW_UNSIGNED_WEBHOOKS` | no | **dev only**, default `false`; accept webhooks without a signature header (a wrong signature is still refused) |
-| `ALLOWED_REVIEWERS` | no | comma list; empty = anyone may decide |
+| `ALLOWED_REVIEWERS` | no | comma list of identities from `REVIEW_API_KEYS`; empty = any authenticated key. Startup fails if set without `REVIEW_API_KEYS` |
 | `AGENT_BOT_LOGIN` | no | GitHub login of the token owner; its own pushes are ignored (prevents review loops) |
 
 The server refuses to start if a required variable is missing. Secrets are redacted from logs.
@@ -98,36 +105,62 @@ Swagger UI: http://localhost:8000/docs
 | `POST /api/reviews/{thread_id}/approve` | submit decision, resume thread (`202`) |
 | `GET /health` | health + config validity |
 
-Approve: `{"approved": true, "feedback": null, "reviewer": "reviewer_name"}`
-Reject: `{"approved": false, "feedback": "Use list comprehensions instead of loops", "reviewer": "reviewer_name"}`
-(feedback is optional as in the brief; a rejection without it gets a default "produce a different, improved refactor" instruction). Errors: 401 bad signature, 400 wrong event, 403 reviewer not allowed,
-404 unknown thread, 409 not awaiting a decision (duplicate), 422 invalid payload.
+### Decision bodies (exactly as in the brief)
+```json
+{"approved": true}
+{"approved": false, "feedback": "Use list comprehensions instead of loops"}
+```
+`feedback` is optional (a rejection without it gets a default "produce a different, improved refactor" instruction).
+The reviewer is **not** part of the contract: it is derived from the authenticated `X-API-Key`. Two optional fields exist:
+`reviewer` (an unverified display label, stored as `claimed_reviewer`; in open dev mode it is also used as the actor name) and
+`draft_revision` (copy it from `GET`; if the draft changed since you looked, the decision is refused with 409).
+
+`GET /api/reviews/{id}` also returns `approvable` / `approval_blockers` (why a draft cannot be written, e.g. lint still failing),
+per-file `validation_results[...].behavior_status` (`ast_equivalent` or `unverified`) with `behavior_warnings`, and `source_coverage`
+(files that were fetched, unreadable or skipped).
+
+Errors: 401 bad signature / missing API key, 400 wrong event, 403 reviewer not allowed, 404 unknown thread, 409 not awaiting a decision
+(duplicate), stale draft, draft not approvable, or ambiguous branch (several open PRs), 422 invalid payload.
 On startup the server resumes workflows that a crash/restart interrupted (threads waiting for a human are left alone).
+
+### Sending the webhook yourself (signed)
+```bash
+export GITHUB_WEBHOOK_SECRET=...   # same value as in .env
+BODY='{"repository":"https://github.com/OWNER/REPO","branch":"my-branch"}'
+SIG="sha256=$(printf '%s' "$BODY" | openssl dgst -sha256 -hmac "$GITHUB_WEBHOOK_SECRET" | sed 's/^.* //')"
+curl -s -X POST localhost:8000/api/webhooks/github \
+  -H "Content-Type: application/json" -H "X-GitHub-Event: pull_request" \
+  -H "X-Hub-Signature-256: $SIG" -d "$BODY"
+# or: python scripts/send_mock_webhook.py --repo-url https://github.com/OWNER/REPO --branch my-branch --minimal
+```
 
 ## Approval workflow
 1. Webhook -> thread created, graph runs fetch -> lint -> refactor -> validate -> approval gate and **pauses** (`awaiting_approval: true`).
 2. `GET /api/reviews/{id}` shows the diff. Reviewer posts a decision.
 3. **Reject**: feedback saved, rejected proposal kept in `history`, `iteration_count+1`, graph routes back to `propose_refactor_node` (feedback + previous proposal go into the prompt), validates and pauses again. After `MAX_REVIEW_ITERATIONS` rejections the review is closed (`rejected`).
-4. **Approve**: the same thread resumes, `apply_changes_node` re-verifies approval and commits each valid changed file to the head branch (aborts on conflicts if the file changed since the review began), status `completed`.
+4. **Approve**: the same thread resumes, `apply_changes_node` re-verifies approval and publishes **all** approved files as ONE commit on the head branch, status `completed`. Nothing is written unless every changed file passed validation, the PR is still open and the branch head is still exactly the commit the reviewer saw (otherwise status `failed`, zero commits). The commit message carries a `Review-Operation:` id so a retry after a crash/timeout recognises an already-landed write instead of duplicating it.
 
 Quick manual demo:
 ```bash
 curl -s localhost:8000/api/reviews/<thread_id>
 curl -s -X POST localhost:8000/api/reviews/<thread_id>/approve -H 'content-type: application/json' \
-  -d '{"approved": false, "feedback": "Use list comprehensions instead of loops", "reviewer": "me"}'
+  -d '{"approved": false, "feedback": "Use list comprehensions instead of loops"}'
 curl -s -X POST localhost:8000/api/reviews/<thread_id>/approve -H 'content-type: application/json' \
-  -d '{"approved": true, "feedback": null, "reviewer": "me"}'
+  -d '{"approved": true}'
 ```
 
 ## Testing
 ```bash
-pytest                       # 84 tests, all external APIs mocked, no real commits
+pytest                       # all external APIs mocked, no real commits
 python scripts/e2e_local.py  # real uvicorn + local fake GitHub/OpenAI servers, runs the 3 brief test cases over HTTP
 python scripts/export_openapi.py   # regenerates openapi.json
 python scripts/send_mock_webhook.py --repo-url https://github.com/OWNER/REPO --pr 1 --branch my-branch   # Test Case 1 against a running server
 ```
 Covers: syntax errors, linter failures, GitHub failures, OpenAI failures, SQLite persistence across restart,
-duplicate approval, invalid LLM output, retry limits, rollback routing and unauthorised write prevention.
+duplicate approval, invalid LLM output, retry limits, rollback routing and unauthorised write prevention, plus
+`tests/test_audit_fixes.py`: the literal brief payloads, identity from API keys, stale-draft binding, lint-failing and
+behaviour-changing drafts, atomic/idempotent write-back (moved head, closed PR, uncertain responses), webhook
+de-duplication and supersede races, partial-read coverage, and a real no-network check of the sandbox.
 
 ## Docker
 ```bash
@@ -142,12 +175,21 @@ and never execute the submitted code.
 
 ## Limitations
 - Only `.py` files are reviewed; deleted/binary files are skipped. Files over 1 MB cannot be read via the contents API.
-- One commit per file (GitHub contents API), not a single atomic commit.
-- `SANDBOX_MODE=docker` needs Docker access on the host; `local` mode has no network namespace isolation (the linters never run user code).
-- Review endpoints use a single shared `REVIEW_API_TOKEN` plus the optional `ALLOWED_REVIEWERS` name list (reviewer name is self-declared); use a gateway/SSO for per-user identity in production.
-- A run that is already executing when a newer push arrives cannot be cancelled; only threads waiting for approval are superseded.
+  Files that are eligible but unreadable are reported in `source_coverage.unreadable` (and fail the review if none can be read).
+- **Behaviour preservation is not proven.** Only AST-identical (formatting-only) changes are provably safe. Anything else is
+  shown as `behavior_status: unverified` with warnings, plus blocking checks for removed/renamed definitions, changed
+  signatures/decorators/bases and new dependencies. The human approval is the real gate; run your project's CI against the
+  branch after the commit. `STRICT_BEHAVIOR_CHECK=true` restricts automatic write-back to formatting-only changes.
+- Authentication is API-key based. Keys map to people, but there is no SSO and no per-repository authorisation; put the
+  service behind your gateway for that, and always set `REQUIRE_AUTH=true` outside local development.
+- `SANDBOX_MODE=docker` needs Docker access on the host. In `local` mode the boundary is a network namespace
+  (`unshare -rn`) plus rlimits; when the host cannot provide the namespace the mode reports `local(rlimits-only)`, `/health`
+  shows `sandbox_isolation_degraded: true`, and `SANDBOX_REQUIRE_ISOLATION=true` turns that into a hard failure. The linters
+  never execute submitted code, and parsing happens inside the same sandbox.
+- A run that is already executing when a newer push arrives is not interrupted, but a durable marker closes it as `superseded`
+  as soon as it finishes, so it can never wait for a human or be written. Decision locking is process-local (single server process).
 - Reviewer decisions are processed in the background; poll `GET /api/reviews/{id}` for progress.
-- Not run against real GitHub/OpenAI in this repository's automated verification (see tests: mocked and local fake servers).
+- Not run against real GitHub/OpenAI or a Docker daemon in this repository's automated verification (mocked and local fake servers only).
 
 ## Windows notes
 Use PowerShell: `python -m venv .venv`, `.venv\Scripts\Activate.ps1` (if blocked: `Set-ExecutionPolicy -Scope Process Bypass`),
