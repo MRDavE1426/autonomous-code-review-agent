@@ -13,11 +13,11 @@ Security model
 
 from __future__ import annotations
 
-import ast
 import json
 import logging
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -57,13 +57,35 @@ def isolation_mode() -> str:
     return "local(unshare-net+rlimits)" if network_isolation_available() else "local(rlimits-only)"
 
 
-def _limit_resources() -> None:  # pragma: no cover - runs in the child process
-    import resource
+def isolation_degraded() -> bool:
+    """True when the configured sandbox cannot give a network boundary."""
+    return isolation_mode() == "local(rlimits-only)"
 
-    resource.setrlimit(resource.RLIMIT_CPU, (20, 20))
-    resource.setrlimit(resource.RLIMIT_AS, (MEMORY_LIMIT_BYTES, MEMORY_LIMIT_BYTES))
-    resource.setrlimit(resource.RLIMIT_FSIZE, (5_000_000, 5_000_000))
-    os.setsid()
+
+# Launcher run as ``python -I -c LAUNCHER <argv...>``: applies resource limits and then
+# replaces itself with the real command. This avoids ``preexec_fn``, which Python documents
+# as unsafe in threaded programs (our server is threaded).
+_LAUNCHER = (
+    "import os,sys,resource;"
+    "resource.setrlimit(resource.RLIMIT_CPU,(20,20));"
+    "resource.setrlimit(resource.RLIMIT_AS,({mem},{mem}));"
+    "resource.setrlimit(resource.RLIMIT_FSIZE,(5000000,5000000));"
+    "os.execvp(sys.argv[1],sys.argv[1:])"
+).format(mem=MEMORY_LIMIT_BYTES)
+
+# Parse-only syntax check executed INSIDE the sandbox boundary (never in the API process).
+_SYNTAX_CHECK = (
+    "import ast,json,sys\n"
+    "src=open(sys.argv[1],encoding='utf-8').read()\n"
+    "try:\n"
+    "    ast.parse(src)\n"
+    "except SyntaxError as e:\n"
+    "    print(json.dumps({'kind':'syntax','msg':e.msg,'line':e.lineno,'col':e.offset}))\n"
+    "    sys.exit(1)\n"
+    "except (ValueError,RecursionError,MemoryError) as e:\n"
+    "    print(json.dumps({'kind':'unparseable','msg':str(e)}))\n"
+    "    sys.exit(2)\n"
+)
 
 
 def _clean_env() -> Dict[str, str]:
@@ -89,25 +111,42 @@ def _clean_env() -> Dict[str, str]:
 
 def _run(argv: Sequence[str], cwd: str, timeout: int, restricted: bool) -> Tuple[int, str, str]:
     """Run a command without a shell. Returns (exit_code, stdout, stderr)."""
-    kwargs: Dict[str, Any] = {}
+    command = list(argv)
     if restricted and os.name == "posix":
-        kwargs["preexec_fn"] = _limit_resources
+        command = [sys.executable, "-I", "-c", _LAUNCHER, *command]
+    kwargs: Dict[str, Any] = {}
+    if os.name == "posix":
+        kwargs["start_new_session"] = True  # own process group so a timeout kills everything
     try:
-        proc = subprocess.run(  # noqa: S603 - argv list, shell=False
-            list(argv),
+        proc = subprocess.Popen(  # noqa: S603 - argv list, shell=False
+            command,
             cwd=cwd,
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
-            timeout=timeout,
             shell=False,
             env=_clean_env(),
             **kwargs,
         )
-        return proc.returncode, proc.stdout[:MAX_OUTPUT_CHARS], proc.stderr[:MAX_OUTPUT_CHARS]
-    except subprocess.TimeoutExpired:
-        return 124, "", f"Timed out after {timeout}s"
     except FileNotFoundError as exc:
         return 127, "", f"Executable not found: {exc.filename}"
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        _kill(proc)
+        proc.communicate()
+        return 124, "", f"Timed out after {timeout}s"
+    return proc.returncode, out[:MAX_OUTPUT_CHARS], err[:MAX_OUTPUT_CHARS]
+
+
+def _kill(proc: "subprocess.Popen[str]") -> None:
+    try:
+        if os.name == "posix":
+            os.killpg(proc.pid, signal.SIGKILL)
+        else:  # pragma: no cover - Windows
+            proc.kill()
+    except (ProcessLookupError, PermissionError):
+        pass
 
 
 def _docker_command(workdir: str, inner: Sequence[str]) -> List[str]:
@@ -149,14 +188,27 @@ def _tool_argv(module: str, args: Sequence[str]) -> Tuple[List[str], bool]:
     return [sys.executable, "-m", module, *args], False
 
 
+def _execute_argv(argv: List[str], use_docker: bool, workdir: str, timeout: int):
+    if use_docker:
+        return _run(_docker_command(workdir, argv), workdir, timeout + 15, restricted=False)
+    if network_isolation_available():
+        argv = ["unshare", "-rn", "--", *argv]  # no network for the child process
+    return _run(argv, workdir, timeout, restricted=True)
+
+
 def _execute(module: str, args: Sequence[str], workdir: str, timeout: int):
     argv, use_docker = _tool_argv(module, args)
-    if use_docker:
-        argv = _docker_command(workdir, argv)
-        return _run(argv, workdir, timeout + 15, restricted=False)
-    if network_isolation_available():
-        argv = ["unshare", "-rn", "--", *argv]  # no network for the linter process
-    return _run(argv, workdir, timeout, restricted=True)
+    return _execute_argv(argv, use_docker, workdir, timeout)
+
+
+def _execute_syntax_check(workdir: str, timeout: int):
+    if get_settings().sandbox_mode == "docker":
+        return _execute_argv(
+            ["python", "-I", "-c", _SYNTAX_CHECK, SNIPPET_NAME], True, workdir, timeout
+        )
+    return _execute_argv(
+        [sys.executable, "-I", "-c", _SYNTAX_CHECK, SNIPPET_NAME], False, workdir, timeout
+    )
 
 
 def _clean_paths(text: str, workdir: str) -> str:
@@ -188,18 +240,13 @@ def analyze_code(code_string: str) -> Dict[str, Any]:
         result["lint_errors"].append("Source contains NUL bytes")
         return result
 
-    # 1. Syntax validation with AST (parse only; never executed)
-    try:
-        ast.parse(code_string)
-        result["syntax_valid"] = True
-    except SyntaxError as exc:
+    if settings.sandbox_require_isolation and isolation_degraded():
+        result["overall_status"] = "error"
+        result["infrastructure_error"] = True
         result["lint_errors"].append(
-            f"SyntaxError: {exc.msg} (line {exc.lineno}, column {exc.offset})"
+            "Sandbox isolation unavailable (no network namespace) and "
+            "SANDBOX_REQUIRE_ISOLATION=true: refusing to process untrusted source"
         )
-        result["overall_status"] = "syntax_error"
-        return result
-    except (ValueError, RecursionError, MemoryError) as exc:
-        result["lint_errors"].append(f"Unparseable source: {exc}")
         return result
 
     workdir = tempfile.mkdtemp(prefix="lint_sandbox_")
@@ -208,6 +255,32 @@ def analyze_code(code_string: str) -> Dict[str, Any]:
         target = Path(workdir) / SNIPPET_NAME
         target.write_text(code_string, encoding="utf-8")
         timeout = settings.linter_timeout_seconds
+
+        # 1. Syntax validation with ast.parse, run INSIDE the sandbox boundary
+        s_code, s_out, s_err = _execute_syntax_check(workdir, timeout)
+        if s_code == 0:
+            result["syntax_valid"] = True
+        elif s_code in (1, 2):
+            try:
+                info = json.loads(s_out.strip().splitlines()[-1])
+            except (ValueError, IndexError):
+                info = {"kind": "unparseable", "msg": "unreadable parser output"}
+            if info.get("kind") == "syntax":
+                result["lint_errors"].append(
+                    f"SyntaxError: {info.get('msg')} (line {info.get('line')}, "
+                    f"column {info.get('col')})"
+                )
+                result["overall_status"] = "syntax_error"
+            else:
+                result["lint_errors"].append(f"Unparseable source: {info.get('msg')}")
+            return result
+        else:
+            result["overall_status"] = "error"
+            result["infrastructure_error"] = True
+            result["lint_errors"].append(
+                f"syntax check could not run (exit {s_code}): {s_err.strip()[:200]}"
+            )
+            return result
 
         # 2. Black --check
         b_code, b_out, b_err = _execute(
@@ -254,6 +327,7 @@ def analyze_code(code_string: str) -> Dict[str, Any]:
             result["overall_status"] = "failed"
         else:
             result["overall_status"] = "error"
+            result["infrastructure_error"] = True
         return result
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
