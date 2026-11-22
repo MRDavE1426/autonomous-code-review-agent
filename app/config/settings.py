@@ -22,6 +22,7 @@ class Settings(BaseModel):
     github_webhook_secret: str = ""
     openai_api_key: str = ""
     openai_model: str = "gpt-4o-mini"
+    llm_base_url: str = ""
     database_path: str = "data/reviews.db"
     log_level: str = "INFO"
     max_review_iterations: int = Field(default=3, ge=1, le=20)
@@ -128,6 +129,7 @@ def _build_settings() -> Settings:
         "github_webhook_secret": _env("GITHUB_WEBHOOK_SECRET"),
         "openai_api_key": _env("OPENAI_API_KEY"),
         "openai_model": _env("OPENAI_MODEL", "gpt-4o-mini") or "gpt-4o-mini",
+        "llm_base_url": _env("LLM_BASE_URL"),
         "database_path": _env("DATABASE_PATH", "data/reviews.db") or "data/reviews.db",
         "log_level": _env("LOG_LEVEL", "INFO") or "INFO",
         "max_review_iterations": _env("MAX_REVIEW_ITERATIONS", "3") or "3",

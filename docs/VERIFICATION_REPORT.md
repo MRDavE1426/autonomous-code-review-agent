@@ -1,16 +1,15 @@
 # Verification Report
 
-Updated 2026-11-22 after the audit fixes (see `docs/AUDIT_RESPONSE.md`). Python 3.12.3. Numbers below come from real runs in this revision; the older sections 5-8 describe the pre-audit snapshot where they differ.
+Updated 2026-11-22 after the audit fixes and macOS sandbox compatibility fix (see `docs/AUDIT_RESPONSE.md`). The latest verification ran on macOS with Python 3.14.6; the earlier report was produced with Python 3.12.3.
 
 ## 0. Latest run (post-audit)
 | Check | Result |
 |---|---|
-| `python -m pytest` | **120 passed** (84 pre-audit + 36 new in `tests/test_audit_fixes.py`, `tests/test_github.py`) |
-| `python scripts/e2e_local.py` (real uvicorn, local fake GitHub/OpenAI) | all checks passed, with the literal brief bodies `{"approved": false, "feedback": ...}` / `{"approved": true}`, one atomic fast-forward commit, branch-only signed webhook, redelivery de-duplicated |
-| `black --check .` / `flake8 app tests scripts main.py` | clean |
-| `pip check` | no broken requirements |
-| `uvicorn main:app --reload` | starts; `/health` 200; unsigned webhook 401 |
-| Not verified | Docker build/run, live GitHub/OpenAI, project-specific regression CI |
+| `python -m pytest` | **120 passed** |
+| `python scripts/e2e_local.py` (real uvicorn, local fake GitHub/OpenAI) | all three brief scenarios passed, including feedback reroute, approval checkpoint, single atomic write, branch-only signed webhook, and redelivery de-duplication |
+| `black --check .` / `flake8 app tests scripts main.py` / `git diff --check` | clean |
+| Mac local sandbox | parser and lint checks passed after skipping unsupported macOS `RLIMIT_AS`; CPU/file-size limits and process timeouts remain active |
+| Not verified | Docker build/run (daemon unavailable), live GitHub/OpenAI, project-specific regression CI, `uvicorn --reload` smoke test |
 
 ## 1. Requirement checklist (PDF brief)
 | # | Requirement (PDF section) | Status | Where / evidence |
@@ -86,7 +85,7 @@ Live check `python scripts/e2e_local.py` (real uvicorn + local fake GitHub/OpenA
     (no secrets found in server log)
 
 ## 7. Docker verification
-**Not performed** (Docker is not installed in the build environment). Files provided: non-root user, `/data` volume for SQLite, no secrets in image, read-only root FS, cap_drop ALL, mem/cpu/pids limits. Run `docker compose up --build` and `curl localhost:8000/health` to verify.
+**Not performed** (Docker CLI is present, but the daemon was unavailable). Files provided: non-root user, `/data` volume for SQLite, no secrets in image, read-only root FS, cap_drop ALL, mem/cpu/pids limits. Run `docker compose up --build` and `curl localhost:8000/health` to verify.
 
 ## 8. Git commit history
 ```

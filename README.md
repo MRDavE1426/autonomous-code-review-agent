@@ -63,6 +63,7 @@ cp .env.example .env      # then fill in the secrets
 | `GITHUB_WEBHOOK_SECRET` | yes | same secret as in the GitHub webhook settings |
 | `OPENAI_API_KEY` | yes | |
 | `OPENAI_MODEL` | no | default `gpt-4o-mini` |
+| `LLM_BASE_URL` | no | OpenAI-compatible provider endpoint; for Groq use `https://api.groq.com/openai/v1` and set `OPENAI_API_KEY` to your Groq key |
 | `DATABASE_PATH` | no | default `data/reviews.db` |
 | `LOG_LEVEL` | no | default `INFO` |
 | `MAX_REVIEW_ITERATIONS` / `MAX_REFACTOR_RETRIES` | no | defaults 3 / 2 |
@@ -89,6 +90,8 @@ The server refuses to start if a required variable is missing. Secrets are redac
 
 ## OpenAI API setup
 Create a key at platform.openai.com -> `OPENAI_API_KEY`; choose a model with `OPENAI_MODEL`.
+For Groq, use `LLM_BASE_URL=https://api.groq.com/openai/v1`, set `OPENAI_API_KEY` to your Groq key,
+and choose an active Groq model in `OPENAI_MODEL` (for example `openai/gpt-oss-120b`).
 
 ## Run
 ```bash
@@ -186,6 +189,8 @@ and never execute the submitted code.
   (`unshare -rn`) plus rlimits; when the host cannot provide the namespace the mode reports `local(rlimits-only)`, `/health`
   shows `sandbox_isolation_degraded: true`, and `SANDBOX_REQUIRE_ISOLATION=true` turns that into a hard failure. The linters
   never execute submitted code, and parsing happens inside the same sandbox.
+- On macOS, local mode applies CPU and file-size limits, but the OS does not support the address-space limit used on Linux.
+  Use `SANDBOX_MODE=docker` when a memory limit is required.
 - A run that is already executing when a newer push arrives is not interrupted, but a durable marker closes it as `superseded`
   as soon as it finishes, so it can never wait for a human or be written. Decision locking is process-local (single server process).
 - Reviewer decisions are processed in the background; poll `GET /api/reviews/{id}` for progress.

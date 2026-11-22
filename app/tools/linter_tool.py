@@ -62,16 +62,26 @@ def isolation_degraded() -> bool:
     return isolation_mode() == "local(rlimits-only)"
 
 
+# macOS does not implement RLIMIT_AS/RLIMIT_DATA as usable address-space caps; attempts to
+# set them fail with ``ValueError: current limit exceeds maximum limit``. Keep the hard CPU
+# and file-size limits there, and use RLIMIT_AS on platforms that support it. Deployments
+# that need a memory cap on macOS should use the Docker sandbox.
+_MEMORY_LIMIT = (
+    f"resource.setrlimit(resource.RLIMIT_AS,({MEMORY_LIMIT_BYTES},{MEMORY_LIMIT_BYTES}));"
+    if sys.platform != "darwin"
+    else ""
+)
+
 # Launcher run as ``python -I -c LAUNCHER <argv...>``: applies resource limits and then
 # replaces itself with the real command. This avoids ``preexec_fn``, which Python documents
 # as unsafe in threaded programs (our server is threaded).
 _LAUNCHER = (
     "import os,sys,resource;"
     "resource.setrlimit(resource.RLIMIT_CPU,(20,20));"
-    "resource.setrlimit(resource.RLIMIT_AS,({mem},{mem}));"
-    "resource.setrlimit(resource.RLIMIT_FSIZE,(5000000,5000000));"
-    "os.execvp(sys.argv[1],sys.argv[1:])"
-).format(mem=MEMORY_LIMIT_BYTES)
+    + _MEMORY_LIMIT
+    + "resource.setrlimit(resource.RLIMIT_FSIZE,(5000000,5000000));"
+    + "os.execvp(sys.argv[1],sys.argv[1:])"
+)
 
 # Parse-only syntax check executed INSIDE the sandbox boundary (never in the API process).
 _SYNTAX_CHECK = (

@@ -23,6 +23,7 @@ class LLMService:
         self._model = model or ChatOpenAI(
             model=settings.openai_model,
             api_key=settings.openai_api_key,
+            base_url=settings.llm_base_url or None,
             temperature=0,
             timeout=settings.llm_timeout_seconds,
             max_retries=2,
