@@ -7,6 +7,7 @@ import logging
 import re
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
+from urllib.parse import quote
 
 import requests
 from requests.adapters import HTTPAdapter
@@ -51,6 +52,14 @@ class GitHubRateLimitError(GitHubError):
 
 class GitHubConflictError(GitHubError):
     pass
+
+
+class AmbiguousPullRequest(GitHubError):
+    """More than one open PR matches the head branch."""
+
+    def __init__(self, branch: str, numbers: List[int]) -> None:
+        super().__init__(f"Branch '{branch}' matches several open pull requests: {numbers}")
+        self.numbers = numbers
 
 
 @dataclass(frozen=True)
@@ -182,15 +191,25 @@ class GitHubService:
     def find_open_pull_request(
         self, owner: str, repo: str, branch: str, head_owner: Optional[str] = None
     ) -> Optional[int]:
-        """Return the number of the open PR whose head is ``branch`` (None if none)."""
-        data = self._request(
-            "GET",
-            f"{self._api_url}/repos/{owner}/{repo}/pulls",
-            params={"state": "open", "head": f"{head_owner or owner}:{branch}", "per_page": 1},
-        ).json()
-        if isinstance(data, list) and data:
-            return int(data[0]["number"])
-        return None
+        """Number of the single open PR whose head is ``branch`` (None if none).
+
+        Raises AmbiguousPullRequest when several match. When the head owner is not
+        known the same-repo lookup is followed by a scan of open PRs, so fork heads
+        are found too.
+        """
+        base = f"{self._api_url}/repos/{owner}/{repo}/pulls"
+        data = self._paginate(
+            base, {"state": "open", "head": f"{head_owner or owner}:{branch}", "per_page": 100}
+        )
+        numbers = sorted({int(p["number"]) for p in data})
+        if not numbers and not head_owner:
+            scan = self._paginate(base, {"state": "open", "per_page": 100})
+            numbers = sorted(
+                {int(p["number"]) for p in scan if (p.get("head") or {}).get("ref") == branch}
+            )
+        if len(numbers) > 1:
+            raise AmbiguousPullRequest(branch, numbers)
+        return numbers[0] if numbers else None
 
     def get_pull_request_files(self, owner: str, repo: str, number: int) -> List[Dict[str, Any]]:
         raw = self._paginate(f"{self._api_url}/repos/{owner}/{repo}/pulls/{number}/files")
@@ -224,41 +243,106 @@ class GitHubService:
             raise GitHubError(f"{path} is binary or not UTF-8") from exc
         return {"content": text, "sha": data.get("sha")}
 
-    def commit_file_changes(
+    # ------------------------------------------------------------ atomic write-back
+    def _ref_head(self, repository: str, branch: str) -> str:
+        ref = self._request(
+            "GET", f"{self._api_url}/repos/{repository}/git/ref/heads/{quote(branch, safe='/')}"
+        ).json()
+        return str((ref.get("object") or {}).get("sha") or "")
+
+    def find_operation_commit(
+        self, repository: str, branch: str, base_sha: str, operation_id: str
+    ) -> Optional[Dict[str, Any]]:
+        """Reconcile an uncertain write: did the commit for ``operation_id`` land?
+
+        Returns the commit info when the branch head is a direct child of ``base_sha``
+        whose message carries the operation id, None when the branch is still at
+        ``base_sha``. Raises GitHubConflictError when the branch moved otherwise.
+        """
+        head = self._ref_head(repository, branch)
+        if head == base_sha:
+            return None
+        commit = self._request(
+            "GET", f"{self._api_url}/repos/{repository}/git/commits/{head}"
+        ).json()
+        parents = [p.get("sha") for p in commit.get("parents") or []]
+        if parents == [base_sha] and f"Review-Operation: {operation_id}" in commit.get(
+            "message", ""
+        ):
+            return {
+                "commit_sha": head,
+                "commit_url": commit.get("html_url"),
+                "branch": branch,
+                "reconciled": True,
+            }
+        raise GitHubConflictError(
+            f"Branch '{branch}' moved since the review (head {head[:7]} != reviewed {base_sha[:7]})"
+        )
+
+    def commit_files_atomic(
         self,
         repository: str,
         branch: str,
-        path: str,
-        new_content: str,
+        files: Dict[str, str],
         message: str,
-        expected_sha: Optional[str] = None,
+        expected_head_sha: str,
+        operation_id: str,
     ) -> Dict[str, Any]:
-        """Commit one file to ``branch``. Refuses if the file changed since review."""
-        current = self._request(
-            "GET",
-            f"{self._api_url}/repos/{repository}/contents/{path}",
-            params={"ref": branch},
-        ).json()
-        current_sha = current.get("sha")
-        if expected_sha and current_sha != expected_sha:
-            raise GitHubConflictError(
-                f"{path} changed on branch '{branch}' since the review started"
+        """Publish every file in ONE commit on ``branch`` (all or nothing).
+
+        Uses the Git Data API (blobs -> tree -> commit -> fast-forward ref update) and
+        refuses unless the branch head is still exactly the commit that was reviewed.
+        The commit message carries ``Review-Operation: <id>`` so a retry after an
+        uncertain response or restart can detect that the write already happened.
+        """
+        if not files:
+            raise GitHubError("No files to commit")
+        if not expected_head_sha:
+            raise GitHubConflictError("Reviewed head commit is unknown; refusing to write")
+        applied = self.find_operation_commit(repository, branch, expected_head_sha, operation_id)
+        if applied:  # an earlier attempt already landed
+            return {**applied, "paths": sorted(files)}
+        repo_api = f"{self._api_url}/repos/{repository}"
+        base_commit = self._request("GET", f"{repo_api}/git/commits/{expected_head_sha}").json()
+        base_tree = (base_commit.get("tree") or {}).get("sha")
+        tree_entries = []
+        for path, content in sorted(files.items()):
+            blob = self._request(
+                "POST",
+                f"{repo_api}/git/blobs",
+                json={"content": content, "encoding": "utf-8"},
+            ).json()
+            tree_entries.append(
+                {"path": path, "mode": "100644", "type": "blob", "sha": blob["sha"]}
             )
-        body = {
-            "message": message,
-            "content": base64.b64encode(new_content.encode("utf-8")).decode("ascii"),
-            "sha": current_sha,
-            "branch": branch,
-        }
-        data = self._request(
-            "PUT", f"{self._api_url}/repos/{repository}/contents/{path}", json=body
+        tree = self._request(
+            "POST", f"{repo_api}/git/trees", json={"base_tree": base_tree, "tree": tree_entries}
         ).json()
-        commit = data.get("commit") or {}
+        full_message = f"{message}\n\nReview-Operation: {operation_id}"
+        commit = self._request(
+            "POST",
+            f"{repo_api}/git/commits",
+            json={"message": full_message, "tree": tree["sha"], "parents": [expected_head_sha]},
+        ).json()
+        try:
+            self._request(
+                "PATCH",
+                f"{repo_api}/git/refs/heads/{quote(branch, safe='/')}",
+                json={"sha": commit["sha"], "force": False},  # fast-forward only
+            )
+        except GitHubConflictError:
+            raise
+        except GitHubError:
+            # Uncertain outcome (timeout / 5xx): ask GitHub what actually happened.
+            landed = self.find_operation_commit(repository, branch, expected_head_sha, operation_id)
+            if landed is None:
+                raise
+            return {**landed, "paths": sorted(files)}
         return {
-            "commit_sha": commit.get("sha"),
+            "commit_sha": commit["sha"],
             "commit_url": commit.get("html_url"),
             "branch": branch,
-            "path": path,
+            "paths": sorted(files),
         }
 
 
