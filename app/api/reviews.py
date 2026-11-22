@@ -6,14 +6,17 @@ import logging
 from typing import Any, Dict, List, Optional
 
 import hmac
+from dataclasses import dataclass
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Security, status
 from fastapi.security import APIKeyHeader
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, model_validator
 
 from app.services.review_service import (
     DecisionConflict,
+    DraftNotApprovable,
     ReviewNotFound,
+    StaleDraft,
     UnauthorizedReviewer,
     get_review,
     run_review,
@@ -26,16 +29,47 @@ logger = logging.getLogger(__name__)
 _api_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
 
 
-def require_api_key(key: Optional[str] = Security(_api_key_header)) -> None:
-    """If REVIEW_API_TOKEN is configured, every review endpoint requires it."""
-    expected = get_settings().review_api_token
-    if not expected:
-        return
-    if not key or not hmac.compare_digest(key.encode(), expected.encode()):
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Missing or invalid X-API-Key")
+@dataclass(frozen=True)
+class Identity:
+    """Who is calling. ``verified`` is True only when an API key was checked."""
+
+    name: str
+    verified: bool
 
 
-router = APIRouter(prefix="/api/reviews", tags=["reviews"], dependencies=[Depends(require_api_key)])
+def resolve_identity(key: Optional[str] = Security(_api_key_header)) -> Identity:
+    """Authenticate the caller from X-API-Key.
+
+    * REVIEW_API_KEYS (``alice:key,bob:key``): each key maps to one person.
+    * REVIEW_API_TOKEN: one shared key; proves possession of the key only, the actor is
+      recorded as ``shared-api-token``.
+    * Neither configured: open development mode (anonymous); REQUIRE_AUTH=true forbids it
+      at startup.
+    """
+    settings = get_settings()
+    if not settings.auth_configured():
+        return Identity("anonymous", False)
+    if key:
+        presented = key.encode()
+        match: Optional[str] = None
+        for name, secret in settings.review_api_keys.items():  # no early exit: constant work
+            if hmac.compare_digest(presented, secret.encode()):
+                match = name
+        if match:
+            return Identity(match, True)
+        if settings.review_api_token and hmac.compare_digest(
+            presented, settings.review_api_token.encode()
+        ):
+            return Identity("shared-api-token", True)
+    raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Missing or invalid X-API-Key")
+
+
+# Kept for backwards compatibility with earlier code/tests.
+def require_api_key(identity: Identity = Depends(resolve_identity)) -> None:
+    return None
+
+
+router = APIRouter(prefix="/api/reviews", tags=["reviews"])
 
 
 DEFAULT_REJECTION_FEEDBACK = (
@@ -45,21 +79,31 @@ DEFAULT_REJECTION_FEEDBACK = (
 
 
 class ApprovalRequest(BaseModel):
+    """Decision body exactly as in the project brief: ``approved`` + optional ``feedback``.
+
+    The reviewer identity is NOT taken from this body; it comes from the authenticated
+    request. ``reviewer`` is accepted only as an unverified display label (it is recorded
+    as ``claimed_reviewer`` in the audit trail and never used for authorisation).
+    ``draft_revision`` (from GET) optionally binds the decision to the inspected draft.
+    """
+
     approved: bool
     feedback: Optional[str] = Field(default=None, max_length=4000)
-    reviewer: str = Field(min_length=1, max_length=100)
-
-    @field_validator("reviewer")
-    @classmethod
-    def _reviewer_not_blank(cls, value: str) -> str:
-        if not value.strip():
-            raise ValueError("reviewer must not be blank")
-        return value.strip()
+    reviewer: Optional[str] = Field(
+        default=None, max_length=100, description="Unverified label only; identity comes from auth"
+    )
+    draft_revision: Optional[str] = Field(
+        default=None,
+        max_length=64,
+        description="draft_revision from GET; the decision is refused if the draft changed",
+    )
 
     @model_validator(mode="after")
-    def _rejection_needs_feedback(self) -> "ApprovalRequest":
+    def _normalise(self) -> "ApprovalRequest":
         if self.feedback is not None:
             self.feedback = self.feedback.strip() or None
+        if self.reviewer is not None:
+            self.reviewer = self.reviewer.strip() or None
         if not self.approved and not self.feedback:
             self.feedback = DEFAULT_REJECTION_FEEDBACK
         return self
@@ -67,12 +111,8 @@ class ApprovalRequest(BaseModel):
     model_config = {
         "json_schema_extra": {
             "examples": [
-                {"approved": True, "feedback": None, "reviewer": "reviewer_name"},
-                {
-                    "approved": False,
-                    "feedback": "Use list comprehensions instead of loops",
-                    "reviewer": "reviewer_name",
-                },
+                {"approved": True},
+                {"approved": False, "feedback": "Use list comprehensions instead of loops"},
             ]
         }
     }
@@ -83,6 +123,7 @@ class ApprovalResponse(BaseModel):
     status: str
     message: str
     iteration_count: int
+    reviewer: Optional[str] = None
 
 
 class ReviewResponse(BaseModel):
@@ -112,10 +153,16 @@ class ReviewResponse(BaseModel):
     commit_results: List[Dict[str, Any]]
     error_message: Optional[str] = None
     history: List[Dict[str, Any]]
+    head_sha: Optional[str] = None
+    draft_revision: str = ""
+    approvable: bool = False
+    approval_blockers: List[str] = []
+    source_coverage: Dict[str, Any] = {}
+    operation_id: Optional[str] = None
 
 
 @router.get("/{thread_id}", response_model=ReviewResponse, summary="Get review state")
-def read_review(thread_id: str) -> Dict[str, Any]:
+def read_review(thread_id: str, identity: Identity = Depends(resolve_identity)) -> Dict[str, Any]:
     try:
         return get_review(thread_id)
     except ReviewNotFound:
@@ -129,17 +176,36 @@ def read_review(thread_id: str) -> Dict[str, Any]:
     summary="Approve or reject the proposed refactor and resume the thread",
 )
 def decide_review(
-    thread_id: str, decision: ApprovalRequest, background_tasks: BackgroundTasks
+    thread_id: str,
+    decision: ApprovalRequest,
+    background_tasks: BackgroundTasks,
+    identity: Identity = Depends(resolve_identity),
 ) -> ApprovalResponse:
+    settings = get_settings()
+    if settings.allowed_reviewers and (
+        not identity.verified or identity.name not in settings.allowed_reviewers
+    ):
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN, f"Reviewer '{identity.name}' is not authorised"
+        )
+    actor = identity.name
+    claimed = decision.reviewer
+    if not identity.verified and claimed:
+        actor = claimed  # open development mode only: label, not an identity
     try:
         outcome = submit_decision(
-            thread_id, decision.approved, decision.feedback, decision.reviewer
+            thread_id,
+            decision.approved,
+            decision.feedback,
+            actor,
+            claimed_reviewer=claimed,
+            draft_revision=decision.draft_revision,
         )
     except ReviewNotFound:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Review thread '{thread_id}' not found")
     except UnauthorizedReviewer as exc:
         raise HTTPException(status.HTTP_403_FORBIDDEN, str(exc))
-    except DecisionConflict as exc:
+    except (DraftNotApprovable, StaleDraft, DecisionConflict) as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc))
 
     if outcome["resume"]:
@@ -155,4 +221,5 @@ def decide_review(
         status=outcome["status"],
         message=message,
         iteration_count=outcome["iteration_count"],
+        reviewer=actor,
     )

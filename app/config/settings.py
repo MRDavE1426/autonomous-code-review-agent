@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import os
 from functools import lru_cache
-from typing import List, Literal
+from typing import Dict, List, Literal
 
 from dotenv import load_dotenv
 from pydantic import BaseModel, Field, field_validator
@@ -35,6 +35,11 @@ class Settings(BaseModel):
     github_api_url: str = "https://api.github.com"
     llm_timeout_seconds: int = Field(default=60, ge=5, le=600)
     review_api_token: str = ""
+    review_api_keys: Dict[str, str] = Field(default_factory=dict)  # identity -> API key
+    require_auth: bool = False
+    require_draft_revision: bool = False
+    strict_behavior_check: bool = False
+    sandbox_require_isolation: bool = False
     allow_unsigned_webhooks: bool = False
     lint_max_line_length: int = Field(default=88, ge=40, le=200)
 
@@ -60,18 +65,59 @@ class Settings(BaseModel):
         }
         return [name for name, value in required.items() if not value.strip()]
 
+    def auth_configured(self) -> bool:
+        return bool(self.review_api_token or self.review_api_keys)
+
+    def startup_problems(self) -> List[str]:
+        """Configuration combinations that would silently weaken approval security."""
+        problems: List[str] = []
+        if self.require_auth and not self.auth_configured():
+            problems.append(
+                "REQUIRE_AUTH is true but neither REVIEW_API_KEYS nor REVIEW_API_TOKEN is set"
+            )
+        if self.allowed_reviewers and not self.review_api_keys:
+            problems.append(
+                "ALLOWED_REVIEWERS needs REVIEW_API_KEYS (name:key pairs): a reviewer name "
+                "typed into a request body is not an identity"
+            )
+        return problems
+
     def secret_values(self) -> List[str]:
         values = [
             self.github_token,
             self.github_webhook_secret,
             self.openai_api_key,
             self.review_api_token,
+            *self.review_api_keys.values(),
         ]
         return [v for v in values if v and len(v) >= 6]
 
 
 def _env(name: str, default: str = "") -> str:
     return os.environ.get(name, default).strip()
+
+
+def _flag(name: str, default: str = "false") -> bool:
+    return _env(name, default).lower() in ("1", "true", "yes")
+
+
+def _parse_api_keys(raw: str) -> Dict[str, str]:
+    """``alice:key1,bob:key2`` -> {"alice": "key1", "bob": "key2"}."""
+    keys: Dict[str, str] = {}
+    for item in raw.split(","):
+        item = item.strip()
+        if not item:
+            continue
+        name, sep, key = item.partition(":")
+        name, key = name.strip(), key.strip()
+        if not sep or not name or len(key) < 8:
+            raise ConfigurationError(
+                "REVIEW_API_KEYS must look like 'alice:<key>,bob:<key>' with keys of 8+ characters"
+            )
+        if name in keys or key in keys.values():
+            raise ConfigurationError("REVIEW_API_KEYS identities and keys must be unique")
+        keys[name] = key
+    return keys
 
 
 def _build_settings() -> Settings:
@@ -95,8 +141,12 @@ def _build_settings() -> Settings:
         "github_api_url": _env("GITHUB_API_URL", "https://api.github.com"),
         "llm_timeout_seconds": _env("LLM_TIMEOUT_SECONDS", "60") or "60",
         "review_api_token": _env("REVIEW_API_TOKEN"),
-        "allow_unsigned_webhooks": _env("ALLOW_UNSIGNED_WEBHOOKS", "false").lower()
-        in ("1", "true", "yes"),
+        "review_api_keys": _parse_api_keys(_env("REVIEW_API_KEYS")),
+        "require_auth": _flag("REQUIRE_AUTH"),
+        "require_draft_revision": _flag("REQUIRE_DRAFT_REVISION"),
+        "strict_behavior_check": _flag("STRICT_BEHAVIOR_CHECK"),
+        "sandbox_require_isolation": _flag("SANDBOX_REQUIRE_ISOLATION"),
+        "allow_unsigned_webhooks": _flag("ALLOW_UNSIGNED_WEBHOOKS"),
         "lint_max_line_length": _env("LINT_MAX_LINE_LENGTH", "88") or "88",
     }
     try:

@@ -35,7 +35,9 @@ class ReviewState(TypedDict, total=False):
     commit_results: List[Dict[str, Any]]
     iteration_count: int  # number of rejections so far
     max_iterations: int
-    reviewer: Optional[str]
+    reviewer: Optional[str]  # server-verified actor (never a client-supplied name)
+    source_coverage: Dict[str, Any]  # fetched / unreadable / skipped files, complete flag
+    operation_id: str  # idempotency key of the write-back
 
 
 # review_status values
@@ -91,6 +93,7 @@ def initial_state(thread_id: str, pr_url: str, max_iterations: int, **extra: Any
         "iteration_count": 0,
         "max_iterations": max_iterations,
         "reviewer": None,
+        "source_coverage": {},
     }
     state.update(extra)  # type: ignore[typeddict-item]
     return state
