@@ -45,6 +45,22 @@
               ],
               "title": "X-Github-Event"
             }
+          },
+          {
+            "name": "x-github-delivery",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Github-Delivery"
+            }
           }
         ],
         "responses": {
@@ -64,6 +80,42 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "description": "Raw JSON body; must be signed with X-Hub-Signature-256 (HMAC-SHA256).",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebhookPayload"
+              },
+              "examples": {
+                "pull_request_event": {
+                  "summary": "Full GitHub pull_request event (abridged)",
+                  "value": {
+                    "action": "opened",
+                    "number": 7,
+                    "pull_request": {
+                      "html_url": "https://github.com/OWNER/REPO/pull/7",
+                      "head": {
+                        "ref": "feature/bad-code"
+                      }
+                    },
+                    "repository": {
+                      "html_url": "https://github.com/OWNER/REPO"
+                    }
+                  }
+                },
+                "repository_and_branch": {
+                  "summary": "Minimal form from the brief",
+                  "value": {
+                    "repository": "https://github.com/OWNER/REPO",
+                    "branch": "feature/bad-code"
+                  }
                 }
               }
             }
@@ -220,27 +272,45 @@
             "title": "Feedback"
           },
           "reviewer": {
-            "type": "string",
-            "maxLength": 100,
-            "minLength": 1,
-            "title": "Reviewer"
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 100
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reviewer",
+            "description": "Unverified label only; identity comes from auth"
+          },
+          "draft_revision": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Draft Revision",
+            "description": "draft_revision from GET; the decision is refused if the draft changed"
           }
         },
         "type": "object",
         "required": [
-          "approved",
-          "reviewer"
+          "approved"
         ],
         "title": "ApprovalRequest",
+        "description": "Decision body exactly as in the project brief: ``approved`` + optional ``feedback``.\n\nThe reviewer identity is NOT taken from this body; it comes from the authenticated\nrequest. ``reviewer`` is accepted only as an unverified display label (it is recorded\nas ``claimed_reviewer`` in the audit trail and never used for authorisation).\n``draft_revision`` (from GET) optionally binds the decision to the inspected draft.",
         "examples": [
           {
-            "approved": true,
-            "reviewer": "reviewer_name"
+            "approved": true
           },
           {
             "approved": false,
-            "feedback": "Use list comprehensions instead of loops",
-            "reviewer": "reviewer_name"
+            "feedback": "Use list comprehensions instead of loops"
           }
         ]
       },
@@ -261,6 +331,17 @@
           "iteration_count": {
             "type": "integer",
             "title": "Iteration Count"
+          },
+          "reviewer": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reviewer"
           }
         },
         "type": "object",
@@ -515,6 +596,52 @@
             },
             "type": "array",
             "title": "History"
+          },
+          "head_sha": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Head Sha"
+          },
+          "draft_revision": {
+            "type": "string",
+            "title": "Draft Revision",
+            "default": ""
+          },
+          "approvable": {
+            "type": "boolean",
+            "title": "Approvable",
+            "default": false
+          },
+          "approval_blockers": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Approval Blockers",
+            "default": []
+          },
+          "source_coverage": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Source Coverage",
+            "default": {}
+          },
+          "operation_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Operation Id"
           }
         },
         "type": "object",
@@ -603,6 +730,274 @@
           "status"
         ],
         "title": "WebhookResponse"
+      },
+      "WebhookGitRef": {
+        "additionalProperties": true,
+        "properties": {
+          "ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Ref"
+          },
+          "repo": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WebhookRepo"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "title": "WebhookGitRef",
+        "type": "object"
+      },
+      "WebhookOwner": {
+        "additionalProperties": true,
+        "properties": {
+          "login": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Login"
+          }
+        },
+        "title": "WebhookOwner",
+        "type": "object"
+      },
+      "WebhookPullRequest": {
+        "additionalProperties": true,
+        "properties": {
+          "number": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Number"
+          },
+          "html_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Html Url"
+          },
+          "head": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WebhookGitRef"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "base": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WebhookGitRef"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "title": "WebhookPullRequest",
+        "type": "object"
+      },
+      "WebhookRepo": {
+        "additionalProperties": true,
+        "properties": {
+          "full_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Full Name"
+          },
+          "html_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Html Url"
+          },
+          "owner": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WebhookOwner"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "title": "WebhookRepo",
+        "type": "object"
+      },
+      "WebhookSender": {
+        "additionalProperties": true,
+        "properties": {
+          "login": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Login"
+          }
+        },
+        "title": "WebhookSender",
+        "type": "object"
+      },
+      "WebhookPayload": {
+        "additionalProperties": true,
+        "description": "Accepted body: a full GitHub ``pull_request`` event, OR the minimal mock form\n``{\"repository\": \"https://github.com/OWNER/REPO\", \"branch\": \"my-branch\"}``.",
+        "properties": {
+          "action": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Action"
+          },
+          "number": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Number"
+          },
+          "pull_request": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WebhookPullRequest"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "repository": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WebhookRepo"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Repository"
+          },
+          "repository_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Repository Url"
+          },
+          "branch": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Branch"
+          },
+          "ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Ref"
+          },
+          "sender": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WebhookSender"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "title": "WebhookPayload",
+        "type": "object"
       }
     },
     "securitySchemes": {

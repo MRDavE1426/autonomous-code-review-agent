@@ -31,7 +31,7 @@ from tests.conftest import BAD_CODE, COMPREHENSION_VERSION, LOOP_VERSION, fenced
 
 SECRET = "e2e-secret"
 GH_PORT, OAI_PORT, APP_PORT = 18081, 18082, 18080
-GITHUB_STATE = {"content": BAD_CODE, "commits": []}
+GITHUB_STATE = {"content": BAD_CODE, "commits": [], "blobs": {}, "head": "head1"}
 
 
 class FakeGitHub(BaseHTTPRequestHandler):
@@ -77,6 +77,16 @@ class FakeGitHub(BaseHTTPRequestHandler):
                     }
                 ],
             )
+        if path == "/repos/acme/demo/pulls":
+            return self._json(200, [{"number": 7, "head": {"ref": "feature/bad-code"}}])
+        if path == "/repos/acme/demo/git/ref/heads/feature/bad-code":
+            return self._json(200, {"object": {"sha": GITHUB_STATE["head"]}})
+        if path.startswith("/repos/acme/demo/git/commits/"):
+            sha = path.rsplit("/", 1)[1]
+            if sha == "head1":
+                return self._json(200, {"sha": "head1", "tree": {"sha": "tree0"}, "parents": []})
+            msg = next((c["message"] for c in GITHUB_STATE["commits"] if c["sha"] == sha), "")
+            return self._json(200, {"sha": sha, "parents": [{"sha": "head1"}], "message": msg})
         if path == "/repos/acme/demo/contents/sample.py":
             enc = base64.b64encode(GITHUB_STATE["content"].encode()).decode()
             return self._json(
@@ -84,16 +94,43 @@ class FakeGitHub(BaseHTTPRequestHandler):
             )
         self._json(404, {"message": "Not Found"})
 
-    def do_PUT(self):
-        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+    def _body(self):
+        return json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+
+    def do_POST(self):
+        path, body = urlparse(self.path).path, self._body()
+        if path.endswith("/git/blobs"):
+            sha = f"blob{len(GITHUB_STATE['blobs']) + 1}"
+            GITHUB_STATE["blobs"][sha] = body["content"]
+            return self._json(201, {"sha": sha})
+        if path.endswith("/git/trees"):
+            GITHUB_STATE["tree"] = body
+            return self._json(201, {"sha": "tree1"})
+        if path.endswith("/git/commits"):
+            sha = f"newcommit{len(GITHUB_STATE['commits']) + 1}"
+            GITHUB_STATE["pending"] = {
+                "sha": sha,
+                "message": body["message"],
+                "parents": body["parents"],
+            }
+            return self._json(201, {"sha": sha, "html_url": "http://fake/commit"})
+        self._json(404, {"message": "Not Found"})
+
+    def do_PATCH(self):
+        body = self._body()
+        pending = GITHUB_STATE["pending"]
+        entry = GITHUB_STATE["tree"]["tree"][0]
         GITHUB_STATE["commits"].append(
             {
-                "branch": body["branch"],
-                "content": base64.b64decode(body["content"]).decode(),
+                **pending,
+                "branch": "feature/bad-code",
+                "content": GITHUB_STATE["blobs"][entry["sha"]],
+                "force": body["force"],
                 "auth": self.headers.get("Authorization", "")[:10],
             }
         )
-        self._json(200, {"commit": {"sha": "newcommit1", "html_url": "http://fake/commit"}})
+        GITHUB_STATE["head"] = body["sha"]
+        self._json(200, {"ref": "refs/heads/feature/bad-code"})
 
 
 class FakeOpenAI(BaseHTTPRequestHandler):
@@ -226,11 +263,7 @@ def main() -> None:
         print("TEST CASE 2: feedback + refactor loop")
         resp = requests.post(
             f"{base}/api/reviews/{tid}/approve",
-            json={
-                "approved": False,
-                "feedback": "Use list comprehensions instead of loops",
-                "reviewer": "reviewer_name",
-            },
+            json={"approved": False, "feedback": "Use list comprehensions instead of loops"},
         )
         check("rejection accepted (202)", resp.status_code == 202)
         r = wait(tid, lambda s: s["awaiting_approval"] and s["iteration_count"] == 1)
@@ -247,7 +280,7 @@ def main() -> None:
         print("TEST CASE 3: approval + GitHub commit")
         resp = requests.post(
             f"{base}/api/reviews/{tid}/approve",
-            json={"approved": True, "feedback": None, "reviewer": "reviewer_name"},
+            json={"approved": True},
         )
         check("approval accepted (202)", resp.status_code == 202)
         r = wait(tid, lambda s: s["review_status"] in ("completed", "failed"))
@@ -260,11 +293,43 @@ def main() -> None:
             "committed approved code",
             GITHUB_STATE["commits"][0]["content"] == COMPREHENSION_VERSION,
         )
+        check("fast-forward only (force=false)", GITHUB_STATE["commits"][0]["force"] is False)
+        check(
+            "operation id recorded in commit message",
+            "Review-Operation:" in GITHUB_STATE["commits"][0]["message"],
+        )
         dup = requests.post(
             f"{base}/api/reviews/{tid}/approve",
-            json={"approved": True, "reviewer": "reviewer_name"},
+            json={"approved": True},
         )
         check("duplicate approval rejected (409)", dup.status_code == 409)
+        print("EXTRA: minimal signed payload (repository URL + branch only)")
+        mini = json.dumps(
+            {"repository": "https://github.com/acme/demo", "branch": "feature/bad-code"}
+        ).encode()
+        mini_sig = "sha256=" + hmac.new(SECRET.encode(), mini, hashlib.sha256).hexdigest()
+        resp = requests.post(
+            f"{base}/api/webhooks/github",
+            data=mini,
+            headers={
+                "X-Hub-Signature-256": mini_sig,
+                "X-GitHub-Event": "pull_request",
+                "X-GitHub-Delivery": "e2e-delivery-1",
+                "Content-Type": "application/json",
+            },
+        )
+        check("branch-only payload accepted (202)", resp.status_code == 202)
+        again = requests.post(
+            f"{base}/api/webhooks/github",
+            data=mini,
+            headers={
+                "X-Hub-Signature-256": mini_sig,
+                "X-GitHub-Event": "pull_request",
+                "X-GitHub-Delivery": "e2e-delivery-1",
+                "Content-Type": "application/json",
+            },
+        )
+        check("redelivery de-duplicated", again.json()["status"] == "duplicate")
         print("ALL LIVE VERIFICATION CHECKS PASSED")
     finally:
         proc.terminate()

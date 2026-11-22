@@ -7,19 +7,27 @@ import hmac
 import json
 import logging
 import re
-from typing import Any, Dict, Optional
+from typing import Optional, Union
 
 from fastapi import APIRouter, BackgroundTasks, Header, HTTPException, Request, status
-from pydantic import BaseModel
+from fastapi.concurrency import run_in_threadpool
+from pydantic import BaseModel, ConfigDict, ValidationError
 
 from app.config.settings import get_settings
 from app.services.github_service import (
+    AmbiguousPullRequest,
     GitHubError,
     InvalidPullRequestURL,
     get_github_service,
     parse_github_url,
 )
-from app.services.review_service import create_review, run_review
+from app.services.review_service import (
+    claim_delivery,
+    create_review,
+    delivery_thread,
+    finish_delivery,
+    run_review,
+)
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/webhooks", tags=["webhooks"])
@@ -28,6 +36,52 @@ HANDLED_ACTIONS = {"opened", "reopened", "synchronize", "ready_for_review"}
 _REPO_RE = re.compile(
     r"^(?:https?://github\.com/)?([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?$"
 )
+
+
+class WebhookOwner(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    login: Optional[str] = None
+
+
+class WebhookRepo(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    full_name: Optional[str] = None
+    html_url: Optional[str] = None
+    owner: Optional[WebhookOwner] = None
+
+
+class WebhookGitRef(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    ref: Optional[str] = None
+    repo: Optional[WebhookRepo] = None
+
+
+class WebhookPullRequest(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    number: Optional[int] = None
+    html_url: Optional[str] = None
+    head: Optional[WebhookGitRef] = None
+    base: Optional[WebhookGitRef] = None
+
+
+class WebhookSender(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    login: Optional[str] = None
+
+
+class WebhookPayload(BaseModel):
+    """Accepted body: a full GitHub ``pull_request`` event, OR the minimal mock form
+    ``{"repository": "https://github.com/OWNER/REPO", "branch": "my-branch"}``."""
+
+    model_config = ConfigDict(extra="allow")
+    action: Optional[str] = None
+    number: Optional[int] = None
+    pull_request: Optional[WebhookPullRequest] = None
+    repository: Optional[Union[WebhookRepo, str]] = None
+    repository_url: Optional[str] = None
+    branch: Optional[str] = None
+    ref: Optional[str] = None
+    sender: Optional[WebhookSender] = None
 
 
 class WebhookResponse(BaseModel):
@@ -44,28 +98,27 @@ def verify_signature(secret: str, body: bytes, signature_header: Optional[str]) 
     return hmac.compare_digest(expected, signature_header)
 
 
-def _extract_pr_url(payload: Dict[str, Any]) -> str:
+def _extract_pr_url(payload: WebhookPayload) -> str:
     """PR URL from the payload, or '' when it carries no PR number."""
-    pr = payload.get("pull_request") or {}
-    url = pr.get("html_url")
-    if url:
-        return url
+    pr = payload.pull_request
+    if pr and pr.html_url:
+        return pr.html_url
     repo_url = _extract_repo_url(payload)
-    number = payload.get("number") or pr.get("number")
+    number = payload.number or (pr.number if pr else None)
     if repo_url and number:
         return f"{repo_url}/pull/{number}"
     return ""
 
 
-def _extract_repo_url(payload: Dict[str, Any]) -> str:
+def _extract_repo_url(payload: WebhookPayload) -> str:
     """Repository URL from `repository` (object or plain URL string) or `repository_url`."""
-    repo = payload.get("repository")
+    repo = payload.repository
     candidates = []
-    if isinstance(repo, dict):
-        candidates += [repo.get("html_url"), repo.get("full_name")]
+    if isinstance(repo, WebhookRepo):
+        candidates += [repo.html_url, repo.full_name]
     elif isinstance(repo, str):
         candidates.append(repo)
-    candidates.append(payload.get("repository_url"))
+    candidates.append(payload.repository_url)
     for candidate in candidates:
         if isinstance(candidate, str):
             match = _REPO_RE.match(candidate.strip())
@@ -74,24 +127,24 @@ def _extract_repo_url(payload: Dict[str, Any]) -> str:
     return ""
 
 
-def _extract_branch(payload: Dict[str, Any]) -> str:
-    pr = payload.get("pull_request") or {}
-    branch = ((pr.get("head") or {}).get("ref")) or payload.get("branch") or payload.get("ref")
+def _extract_branch(payload: WebhookPayload) -> str:
+    pr = payload.pull_request
+    branch = (pr.head.ref if pr and pr.head else None) or payload.branch or payload.ref
     if not isinstance(branch, str):
         return ""
     return branch.removeprefix("refs/heads/").strip()
 
 
-def _resolve_pr_url_from_branch(repo_url: str, branch: str, payload: Dict[str, Any]) -> str:
+def _resolve_pr_url_from_branch(repo_url: str, branch: str, payload: WebhookPayload) -> str:
     """Mock payloads may carry only a repository URL + branch: look up the open PR."""
     owner, repo = repo_url.rsplit("/", 2)[-2:]
-    head_owner = (
-        (((payload.get("pull_request") or {}).get("head") or {}).get("repo") or {})
-        .get("owner", {})
-        .get("login")
-    )
+    pr = payload.pull_request
+    head_repo = pr.head.repo if pr and pr.head else None
+    head_owner = head_repo.owner.login if head_repo and head_repo.owner else None
     try:
         number = get_github_service().find_open_pull_request(owner, repo, branch, head_owner)
+    except AmbiguousPullRequest as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc))
     except GitHubError as exc:
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, f"GitHub lookup failed: {exc}")
     if number is None:
@@ -112,6 +165,7 @@ async def github_webhook(
     background_tasks: BackgroundTasks,
     x_hub_signature_256: Optional[str] = Header(default=None),
     x_github_event: Optional[str] = Header(default=None),
+    x_github_delivery: Optional[str] = Header(default=None),
 ) -> WebhookResponse:
     settings = get_settings()
     body = await request.body()
@@ -129,16 +183,23 @@ async def github_webhook(
             status.HTTP_400_BAD_REQUEST, f"Unsupported event type: {x_github_event!r}"
         )
     try:
-        payload = json.loads(body)
-        if not isinstance(payload, dict):
+        raw = json.loads(body)
+        if not isinstance(raw, dict):
             raise ValueError("payload must be a JSON object")
     except ValueError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Invalid JSON payload: {exc}")
+    try:
+        payload = WebhookPayload.model_validate(raw)
+    except ValidationError as exc:
+        raise HTTPException(
+            422,
+            exc.errors(include_url=False, include_context=False, include_input=False),
+        )
 
-    action = payload.get("action") or "opened"  # minimal mock payloads carry no action
+    action = payload.action or "opened"  # minimal mock payloads carry no action
     if action not in HANDLED_ACTIONS:
         return WebhookResponse(status="ignored", message=f"Action {action!r} is not handled")
-    sender = (payload.get("sender") or {}).get("login", "")
+    sender = payload.sender.login if payload.sender and payload.sender.login else ""
     if settings.agent_bot_login and sender == settings.agent_bot_login:
         return WebhookResponse(status="ignored", message="Event caused by the agent itself")
 
@@ -146,7 +207,8 @@ async def github_webhook(
     if not pr_url:
         repo_url, branch = _extract_repo_url(payload), _extract_branch(payload)
         if repo_url and branch:
-            pr_url = _resolve_pr_url_from_branch(repo_url, branch, payload)
+            # blocking HTTP call: keep it off the event loop
+            pr_url = await run_in_threadpool(_resolve_pr_url_from_branch, repo_url, branch, payload)
     try:
         ref = parse_github_url(pr_url)
     except InvalidPullRequestURL:
@@ -154,7 +216,24 @@ async def github_webhook(
             422,
             "Payload needs a pull request URL/number, or a repository URL plus branch name",
         )
-    thread_id = create_review(ref.owner, ref.repo, ref.number, pr_url)
+
+    claimed = False
+    if x_github_delivery:
+        # Durable de-duplication: GitHub redelivers on timeouts; one delivery -> one thread.
+        claimed = await run_in_threadpool(claim_delivery, x_github_delivery)
+        if not claimed:
+            existing = await run_in_threadpool(delivery_thread, x_github_delivery)
+            return WebhookResponse(
+                thread_id=existing,
+                status="duplicate",
+                message="This delivery id was already processed",
+            )
+    thread_id = None
+    try:
+        thread_id = await run_in_threadpool(create_review, ref.owner, ref.repo, ref.number, pr_url)
+    finally:
+        if claimed:
+            await run_in_threadpool(finish_delivery, x_github_delivery, thread_id)
     background_tasks.add_task(run_review, thread_id)  # keep the webhook response fast
     logger.info("Webhook accepted: %s/%s#%s -> %s", ref.owner, ref.repo, ref.number, thread_id)
     return WebhookResponse(thread_id=thread_id, status="queued", message="Review started")

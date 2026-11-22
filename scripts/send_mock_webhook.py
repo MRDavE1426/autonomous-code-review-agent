@@ -18,7 +18,12 @@ from dotenv import load_dotenv
 load_dotenv()
 parser = argparse.ArgumentParser()
 parser.add_argument("--repo-url", required=True)
-parser.add_argument("--pr", type=int, required=True)
+parser.add_argument("--pr", type=int, default=0, help="PR number (omit with --minimal)")
+parser.add_argument(
+    "--minimal",
+    action="store_true",
+    help='send only {"repository": URL, "branch": BRANCH}; the server looks up the open PR',
+)
 parser.add_argument("--branch", default="feature")
 parser.add_argument("--host", default="http://localhost:8000")
 args = parser.parse_args()
@@ -27,18 +32,23 @@ secret = os.environ.get("GITHUB_WEBHOOK_SECRET", "")
 if not secret:
     raise SystemExit("Set GITHUB_WEBHOOK_SECRET first")
 repo_url = args.repo_url.rstrip("/")
-payload = {
-    "action": "opened",
-    "number": args.pr,
-    "pull_request": {
+if args.minimal:
+    payload = {"repository": repo_url, "branch": args.branch}
+elif not args.pr:
+    raise SystemExit("--pr is required unless --minimal is used")
+else:
+    payload = {
+        "action": "opened",
         "number": args.pr,
-        "html_url": f"{repo_url}/pull/{args.pr}",
-        "head": {"ref": args.branch},
-        "base": {"ref": "main"},
-    },
-    "repository": {"html_url": repo_url},
-    "sender": {"login": "mock-user"},
-}
+        "pull_request": {
+            "number": args.pr,
+            "html_url": f"{repo_url}/pull/{args.pr}",
+            "head": {"ref": args.branch},
+            "base": {"ref": "main"},
+        },
+        "repository": {"html_url": repo_url},
+        "sender": {"login": "mock-user"},
+    }
 body = json.dumps(payload).encode()
 signature = "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
 resp = requests.post(
