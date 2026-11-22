@@ -101,10 +101,13 @@ class FakeGitHub:
             }
         ]
         self.contents = {"sample.py": BAD_CODE}
-        self.commits: List[Dict[str, Any]] = []
+        self.commits: List[Dict[str, Any]] = []  # one entry per ATOMIC commit
         self.fail_fetch: Optional[Exception] = None
         self.fail_commit: Optional[Exception] = None
+        self.fail_read: Dict[str, Exception] = {}
         self.branch_prs: Dict[str, int] = {"feature/bad-code": 7}
+        self.pr_state = "open"
+        self.head_sha = "headsha123"
 
     def get_pull_request(self, owner, repo, number):
         if self.fail_fetch:
@@ -112,10 +115,10 @@ class FakeGitHub:
         return {
             "number": number,
             "title": "demo",
-            "state": "open",
+            "state": self.pr_state,
             "base_branch": "main",
             "head_branch": "feature/bad-code",
-            "head_sha": "headsha123",
+            "head_sha": self.head_sha,
             "head_repository": f"{owner}/{repo}",
         }
 
@@ -128,27 +131,33 @@ class FakeGitHub:
         return self.files
 
     def get_file_content(self, repository, path, ref):
+        if path in self.fail_read:
+            raise self.fail_read[path]
         return {"content": self.contents[path], "sha": "blob1"}
 
-    def commit_file_changes(
-        self, repository, branch, path, new_content, message, expected_sha=None
+    def commit_files_atomic(
+        self, repository, branch, files, message, expected_head_sha, operation_id
     ):
         if self.fail_commit:
             raise self.fail_commit
+        if expected_head_sha != self.head_sha:
+            from app.services.github_service import GitHubConflictError
+
+            raise GitHubConflictError("branch moved")
         record = {
             "repository": repository,
             "branch": branch,
-            "path": path,
-            "content": new_content,
+            "files": dict(files),
             "message": message,
-            "expected_sha": expected_sha,
+            "expected_head_sha": expected_head_sha,
+            "operation_id": operation_id,
         }
         self.commits.append(record)
         return {
             "commit_sha": f"commit{len(self.commits)}",
             "commit_url": "https://github.com/x/y/commit/abc",
             "branch": branch,
-            "path": path,
+            "paths": sorted(files),
         }
 
 

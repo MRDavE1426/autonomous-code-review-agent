@@ -81,8 +81,9 @@ def test_approval_commits_to_head_branch_and_completes(fake_github, fake_llm):
     assert review["review_status"] == "completed" and review["next_nodes"] == []
     assert len(fake_github.commits) == 1
     commit = fake_github.commits[0]
-    assert commit["branch"] == "feature/bad-code" and commit["path"] == "sample.py"
-    assert commit["content"] == LOOP_VERSION and commit["expected_sha"] == "blob1"
+    assert commit["branch"] == "feature/bad-code"
+    assert commit["files"] == {"sample.py": LOOP_VERSION}
+    assert commit["expected_head_sha"] == "headsha123"  # bound to the reviewed head
     assert review["commit_results"][0]["committed"] is True
     assert review["is_approved"] is True and review["reviewer"] == "alice"
 
@@ -93,7 +94,7 @@ def test_full_reject_then_approve_flow(fake_github, fake_llm):
     rs.run_review(tid)
     rs.submit_decision(tid, True, None, "alice")
     rs.run_review(tid)
-    assert fake_github.commits[0]["content"] == COMPREHENSION_VERSION
+    assert fake_github.commits[0]["files"]["sample.py"] == COMPREHENSION_VERSION
     assert state_of(tid)["review_status"] == "completed"
 
 
@@ -121,6 +122,7 @@ def test_decision_before_pause_is_a_conflict(fake_github, fake_llm):
 
 def test_unauthorized_reviewer_is_blocked(fake_github, fake_llm, monkeypatch):
     monkeypatch.setenv("ALLOWED_REVIEWERS", "alice,bob")
+    monkeypatch.setenv("REVIEW_API_KEYS", "alice:alice-secret-key,bob:bob-secret-key")
     from app.config.settings import reload_settings
 
     reload_settings()
@@ -193,7 +195,8 @@ def test_multiple_files_are_handled_independently(fake_github, fake_llm):
     assert sorted(review["refactored_code"]) == ["other.py", "sample.py"]
     rs.submit_decision(tid, True, None, "alice")
     rs.run_review(tid)
-    assert sorted(c["path"] for c in fake_github.commits) == ["other.py", "sample.py"]
+    assert len(fake_github.commits) == 1  # ONE atomic commit for the whole batch
+    assert sorted(fake_github.commits[0]["files"]) == ["other.py", "sample.py"]
 
 
 def test_deleted_and_unsupported_files_are_skipped(fake_github, fake_llm):

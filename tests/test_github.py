@@ -1,10 +1,12 @@
 import base64
+import json
 
 import pytest
 import requests
 import responses
 
 from app.services.github_service import (
+    AmbiguousPullRequest,
     GitHubAuthError,
     GitHubConflictError,
     GitHubError,
@@ -145,27 +147,130 @@ def test_timeout_is_translated(svc):
         svc.get_pull_request("acme", "demo", 7)
 
 
-@responses.activate
-def test_commit_goes_to_requested_branch(svc):
-    responses.get(f"{API}/repos/acme/demo/contents/a.py", json={"sha": "blob1"})
-    put = responses.put(
-        f"{API}/repos/acme/demo/contents/a.py",
-        json={"commit": {"sha": "c123", "html_url": "http://c"}},
-    )
-    out = svc.commit_file_changes(
-        "acme/demo", "feat", "a.py", "x = 1\n", "msg", expected_sha="blob1"
-    )
-    assert out["commit_sha"] == "c123" and out["branch"] == "feat"
-    import json as _json
+REPO = f"{API}/repos/acme/demo"
 
-    sent = _json.loads(put.calls[0].request.body)
-    assert sent["branch"] == "feat" and sent["sha"] == "blob1"
-    assert base64.b64decode(sent["content"]) == b"x = 1\n"
+
+def _stub_branch(head="base1", message="x"):
+    responses.get(f"{REPO}/git/ref/heads/feat", json={"object": {"sha": head}})
+    responses.get(
+        f"{REPO}/git/commits/{head}",
+        json={"sha": head, "tree": {"sha": "tree0"}, "parents": [], "message": message},
+    )
 
 
 @responses.activate
-def test_commit_refuses_when_file_changed_since_review(svc):
-    responses.get(f"{API}/repos/acme/demo/contents/a.py", json={"sha": "someone-else"})
+def test_atomic_commit_publishes_all_files_in_one_commit_to_the_branch(svc):
+    _stub_branch("base1")
+    blobs = iter(["blobA", "blobB"])
+    responses.add_callback(
+        responses.POST,
+        f"{REPO}/git/blobs",
+        callback=lambda req: (201, {}, json.dumps({"sha": next(blobs)})),
+    )
+    tree = responses.post(f"{REPO}/git/trees", json={"sha": "tree1"})
+    commit = responses.post(f"{REPO}/git/commits", json={"sha": "c123", "html_url": "http://c"})
+    ref = responses.patch(f"{REPO}/git/refs/heads/feat", json={})
+    out = svc.commit_files_atomic(
+        "acme/demo", "feat", {"a.py": "x = 1\n", "b.py": "y = 2\n"}, "msg", "base1", "op1"
+    )
+    assert out["commit_sha"] == "c123" and out["paths"] == ["a.py", "b.py"]
+    tree_body = json.loads(tree.calls[0].request.body)
+    assert tree_body["base_tree"] == "tree0" and [e["path"] for e in tree_body["tree"]] == [
+        "a.py",
+        "b.py",
+    ]
+    commit_body = json.loads(commit.calls[0].request.body)
+    assert commit_body["parents"] == ["base1"] and "Review-Operation: op1" in commit_body["message"]
+    ref_body = json.loads(ref.calls[0].request.body)
+    assert ref_body == {"sha": "c123", "force": False}  # fast-forward only
+    assert len(commit.calls) == 1  # a single commit for both files
+
+
+@responses.activate
+def test_atomic_commit_refuses_when_branch_moved_and_writes_nothing(svc):
+    _stub_branch("someone-elses-commit")
     with pytest.raises(GitHubConflictError):
-        svc.commit_file_changes("acme/demo", "feat", "a.py", "x", "m", expected_sha="blob1")
-    assert not [c for c in responses.calls if c.request.method == "PUT"]
+        svc.commit_files_atomic("acme/demo", "feat", {"a.py": "x"}, "m", "base1", "op1")
+    assert not [c for c in responses.calls if c.request.method in ("POST", "PATCH", "PUT")]
+
+
+@responses.activate
+def test_retry_after_landed_write_is_idempotent(svc):
+    # The branch head is already OUR commit (child of the reviewed head, same operation id).
+    responses.get(f"{REPO}/git/ref/heads/feat", json={"object": {"sha": "ours"}})
+    responses.get(
+        f"{REPO}/git/commits/ours",
+        json={
+            "sha": "ours",
+            "parents": [{"sha": "base1"}],
+            "message": "refactor\n\nReview-Operation: op1",
+            "html_url": "http://c",
+        },
+    )
+    out = svc.commit_files_atomic("acme/demo", "feat", {"a.py": "x"}, "m", "base1", "op1")
+    assert out["commit_sha"] == "ours" and out["reconciled"] is True
+    assert not [c for c in responses.calls if c.request.method in ("POST", "PATCH")]
+
+
+@responses.activate
+def test_uncertain_ref_update_is_reconciled(svc):
+    refs = iter(["base1", "c123"])  # first look: untouched; after the failure: our commit landed
+    responses.add_callback(
+        responses.GET,
+        f"{REPO}/git/ref/heads/feat",
+        callback=lambda req: (200, {}, json.dumps({"object": {"sha": next(refs)}})),
+    )
+    responses.get(
+        f"{REPO}/git/commits/base1",
+        json={"sha": "base1", "tree": {"sha": "tree0"}, "parents": [], "message": "m"},
+    )
+    responses.get(
+        f"{REPO}/git/commits/c123",
+        json={
+            "sha": "c123",
+            "parents": [{"sha": "base1"}],
+            "message": "m\n\nReview-Operation: op1",
+        },
+    )
+    responses.post(f"{REPO}/git/blobs", json={"sha": "blobA"})
+    responses.post(f"{REPO}/git/trees", json={"sha": "tree1"})
+    responses.post(f"{REPO}/git/commits", json={"sha": "c123"})
+    responses.patch(f"{REPO}/git/refs/heads/feat", status=500, json={"message": "boom"})
+    out = svc.commit_files_atomic("acme/demo", "feat", {"a.py": "x"}, "m", "base1", "op1")
+    assert out["commit_sha"] == "c123" and out["reconciled"] is True
+
+
+@responses.activate
+def test_non_fast_forward_ref_update_is_a_conflict(svc):
+    _stub_branch("base1")
+    responses.post(f"{REPO}/git/blobs", json={"sha": "blobA"})
+    responses.post(f"{REPO}/git/trees", json={"sha": "tree1"})
+    responses.post(f"{REPO}/git/commits", json={"sha": "c123"})
+    responses.patch(f"{REPO}/git/refs/heads/feat", status=422, json={"message": "not ff"})
+    with pytest.raises(GitHubConflictError):
+        svc.commit_files_atomic("acme/demo", "feat", {"a.py": "x"}, "m", "base1", "op1")
+
+
+@responses.activate
+def test_branch_lookup_reports_ambiguity(svc):
+    responses.get(f"{REPO}/pulls", json=[{"number": 3}, {"number": 9}])
+    with pytest.raises(AmbiguousPullRequest) as exc:
+        svc.find_open_pull_request("acme", "demo", "feat")
+    assert exc.value.numbers == [3, 9]
+
+
+@responses.activate
+def test_branch_lookup_finds_fork_heads_by_scanning(svc):
+    def callback(request):
+        if "head=" in request.url:
+            return (200, {}, "[]")  # nothing when assuming the head lives in the base repo
+        return (
+            200,
+            {},
+            json.dumps(
+                [{"number": 5, "head": {"ref": "feat"}}, {"number": 6, "head": {"ref": "x"}}]
+            ),
+        )
+
+    responses.add_callback(responses.GET, f"{REPO}/pulls", callback=callback)
+    assert svc.find_open_pull_request("acme", "demo", "feat") == 5

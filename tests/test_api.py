@@ -92,7 +92,7 @@ def test_case_3_approval_commits_and_completes(client, fake_github, fake_llm):
     assert len(fake_github.commits) == 1
     commit = fake_github.commits[0]
     assert commit["branch"] == "feature/bad-code"
-    assert commit["content"] == COMPREHENSION_VERSION
+    assert commit["files"]["sample.py"] == COMPREHENSION_VERSION
     assert review["commit_results"][0]["committed"] is True
     events = [h["event"] for h in review["history"]]
     assert events.count("rejected") == 1 and events[-2:] == ["approved", "apply_changes"]
@@ -115,26 +115,38 @@ def test_unknown_thread_returns_404(client):
 def test_invalid_decision_payloads_are_422(client):
     tid = post_webhook(client, pr_payload()).json()["thread_id"]
     for body in (
-        {"approved": True},
-        {"approved": "maybe", "reviewer": "r"},
-        {"approved": True, "reviewer": ""},
+        {},
+        {"feedback": "no decision"},
+        {"approved": "maybe"},
+        {"approved": True, "feedback": "x" * 5000},
     ):
         assert client.post(f"/api/reviews/{tid}/approve", json=body).status_code == 422
     assert client.get(f"/api/reviews/{tid}").json()["awaiting_approval"] is True
 
 
 def test_unauthorized_reviewer_gets_403(fake_github, fake_llm, monkeypatch):
+    monkeypatch.setenv("REVIEW_API_KEYS", "alice:alice-secret-key,eve:eve-secret-key")
     monkeypatch.setenv("ALLOWED_REVIEWERS", "alice")
     from app.config.settings import reload_settings
 
     reload_settings()
     with TestClient(app) as c:
         tid = post_webhook(c, pr_payload()).json()["thread_id"]
-        r = c.post(f"/api/reviews/{tid}/approve", json={"approved": True, "reviewer": "eve"})
+        eve = {"X-API-Key": "eve-secret-key"}
+        alice = {"X-API-Key": "alice-secret-key"}
+        # eve claims to be alice in the body: irrelevant, identity comes from the key
+        r = c.post(
+            f"/api/reviews/{tid}/approve",
+            json={"approved": True, "reviewer": "alice"},
+            headers=eve,
+        )
         assert r.status_code == 403
         assert fake_github.commits == []
-        r = c.post(f"/api/reviews/{tid}/approve", json={"approved": True, "reviewer": "alice"})
-        assert r.status_code == 202 and len(fake_github.commits) == 1
+        r = c.post(f"/api/reviews/{tid}/approve", json={"approved": True}, headers=alice)
+        assert r.status_code == 202 and r.json()["reviewer"] == "alice"
+        assert len(fake_github.commits) == 1
+        review = c.get(f"/api/reviews/{tid}", headers=alice).json()
+        assert review["reviewer"] == "alice"
 
 
 def test_webhook_rejects_bad_signature(client, fake_github):
