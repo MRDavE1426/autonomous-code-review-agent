@@ -1,6 +1,6 @@
 # Autonomous Code Review & Refactoring Agent (LangGraph)
 
-- **Repository**: [Insert URL]  <!-- TODO before submitting: paste your GitHub repository link here -->
+- **Repository**: https://github.com/MRDavE1426/autonomous-code-review-agent
 
 An AI agent that receives GitHub Pull Request webhooks, lints the changed Python files in a
 sandbox, asks an LLM for a refactor, **pauses for a human decision**, loops on reviewer
